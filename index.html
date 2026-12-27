@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Three.js Scene 1 — Concrete Staircase Builder</title>
+    <link rel="stylesheet" href="./style.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <canvas id="scene-canvas"></canvas>
+
+    <div class="hud-title">
+      <h1>Scene 1</h1>
+      <p>Click to select &middot; Shift+Click multi-select &middot; Drag selected to move &middot; Z undo</p>
+    </div>
+
+    <aside class="control-panel" id="control-panel">
+      <div class="panel-header">
+        <span>Scene Controls</span>
+        <button id="toggle-panel" type="button" aria-label="Toggle controls" title="Collapse or expand">
+          &minus;
+        </button>
+      </div>
+
+      <div class="panel-body" id="panel-body">
+        <section class="control-group">
+          <h2>Add Staircase</h2>
+
+          <div class="btn-grid-3">
+            <button id="add-top-straight" type="button" title="Start at far edge of selected staircase's top landing">
+              + Top
+            </button>
+            <button id="add-top-left" type="button" title="Turn left 90° from selected staircase's top landing">
+              + Left 90°
+            </button>
+            <button id="add-top-right" type="button" title="Turn right 90° from selected staircase's top landing">
+              + Right 90°
+            </button>
+          </div>
+
+          <div class="btn-grid-2">
+            <button id="add-solid-block" type="button">
+              + Solid Block
+            </button>
+            <button id="add-pyramid" type="button" title="Place a pyramid on top of selected block or landing (or ground if none selected)">
+              + Pyramid
+            </button>
+          </div>
+
+          <label class="control-row compact-row">
+            <span>New block height (Y) <output id="new-height-val">2.8</output></span>
+            <input type="range" id="new-height" min="0.2" max="14" step="0.2" value="2.8" />
+          </label>
+        </section>
+
+        <section class="control-group">
+          <div class="section-heading">
+            <h2>Scene Objects</h2>
+            <span class="count-badge" id="stair-count">1</span>
+          </div>
+
+          <select id="stair-select" aria-label="Select object"></select>
+
+          <div id="selected-controls" class="sub-group">
+            <div class="info-line">
+              <span>Base Y: <strong id="sel-base-info">0.00</strong></span>
+              <span>Top Y: <strong id="sel-top-info">2.80</strong></span>
+            </div>
+
+            <label class="control-row" id="base-y-row">
+              <span>Base height (Y) <output id="stair-base-y-val">0.0</output></span>
+              <input type="range" id="stair-base-y" min="0" max="14" step="0.1" value="0" />
+            </label>
+
+            <label class="control-row hidden" id="block-height-row">
+              <span id="height-label">Block height <output id="block-height-val">2.8</output></span>
+              <input type="range" id="block-height" min="0.2" max="14" step="0.1" value="2.8" />
+            </label>
+
+            <label class="control-row">
+              <span>Position X <output id="stair-x-val">0.0</output></span>
+              <input type="range" id="stair-x" min="-20" max="20" step="0.1" value="0" />
+            </label>
+
+            <label class="control-row">
+              <span>Position Z <output id="stair-z-val">2.5</output></span>
+              <input type="range" id="stair-z" min="-20" max="20" step="0.1" value="2.5" />
+            </label>
+
+            <div class="control-row">
+              <span>Facing <output id="stair-rot-val">0°</output></span>
+              <div class="btn-grid-4">
+                <button type="button" class="rot-btn" data-rot="0">0°</button>
+                <button type="button" class="rot-btn" data-rot="90">90°</button>
+                <button type="button" class="rot-btn" data-rot="180">180°</button>
+                <button type="button" class="rot-btn" data-rot="270">270°</button>
+              </div>
+            </div>
+
+            <label class="control-row" id="steps-row">
+              <span>Steps <output id="steps-val">10</output></span>
+              <input type="range" id="stair-steps" min="3" max="20" step="1" value="10" />
+            </label>
+
+            <label class="control-row">
+              <span>Width <output id="stair-width-val">1.5</output></span>
+              <input type="range" id="stair-width" min="0.5" max="10" step="0.1" value="1.5" />
+            </label>
+
+            <label class="control-row">
+              <span id="depth-label">Landing depth <output id="stair-landing-val">0.8</output></span>
+              <input type="range" id="stair-landing" min="0.4" max="10" step="0.1" value="0.8" />
+            </label>
+
+            <label class="control-row checkbox-row" id="solid-base-row">
+              <span>Solid block to ground</span>
+              <input type="checkbox" id="stair-solid-base" checked />
+            </label>
+
+            <button id="delete-stair" class="danger-btn" type="button">
+              Delete Selected
+            </button>
+          </div>
+        </section>
+
+        <section class="control-group">
+          <div class="section-heading">
+            <h2>Point Lights</h2>
+            <span class="count-badge" id="light-count">1</span>
+          </div>
+
+          <button id="add-light" class="full-btn" type="button">
+            + Add Point Light
+          </button>
+
+          <select id="light-select" aria-label="Select point light"></select>
+
+          <div id="selected-light-controls" class="sub-group">
+            <label class="control-row">
+              <span>Color</span>
+              <input type="color" id="light-color" value="#fff1d6" />
+            </label>
+
+            <label class="control-row">
+              <span>Intensity <output id="light-intensity-val">80</output></span>
+              <input type="range" id="light-intensity" min="0" max="250" step="1" value="80" />
+            </label>
+
+            <label class="control-row">
+              <span>Range <output id="light-distance-val">55</output></span>
+              <input type="range" id="light-distance" min="5" max="120" step="1" value="55" />
+            </label>
+
+            <label class="control-row">
+              <span>Height (Y) <output id="light-y-val">7.5</output></span>
+              <input type="range" id="light-y" min="0.5" max="28" step="0.1" value="7.5" />
+            </label>
+
+            <label class="control-row">
+              <span>Position X <output id="light-x-val">1.8</output></span>
+              <input type="range" id="light-x" min="-25" max="25" step="0.1" value="1.8" />
+            </label>
+
+            <label class="control-row">
+              <span>Position Z <output id="light-z-val">2.0</output></span>
+              <input type="range" id="light-z" min="-25" max="25" step="0.1" value="2.0" />
+            </label>
+
+            <label class="control-row checkbox-row">
+              <span>Gentle hover</span>
+              <input type="checkbox" id="light-hover" checked />
+            </label>
+
+            <label class="control-row checkbox-row">
+              <span>Cast shadows</span>
+              <input type="checkbox" id="light-shadows" checked />
+            </label>
+
+            <button id="delete-light" class="danger-btn" type="button">
+              Delete Selected Light
+            </button>
+          </div>
+        </section>
+
+        <section class="control-group">
+          <h2>Atmosphere</h2>
+
+          <label class="control-row">
+            <span>Ambient fill <output id="ambient-val">0.35</output></span>
+            <input type="range" id="ambient-intensity" min="0" max="2" step="0.05" value="0.35" />
+          </label>
+
+          <label class="control-row">
+            <span>Star brightness <output id="star-val">1.00</output></span>
+            <input type="range" id="star-brightness" min="0.1" max="2" step="0.05" value="1.0" />
+          </label>
+
+          <label class="control-row">
+            <span>Fog density <output id="fog-val">0.014</output></span>
+            <input type="range" id="fog-density" min="0" max="0.05" step="0.001" value="0.014" />
+          </label>
+
+          <label class="control-row checkbox-row">
+            <span>Show reference grid</span>
+            <input type="checkbox" id="show-grid" />
+          </label>
+        </section>
+
+        <div class="panel-actions panel-actions-3">
+          <button id="undo-btn" type="button" disabled title="Undo last change (Z)">Undo</button>
+          <button id="reset-camera" type="button">Reset Cam</button>
+          <button id="reset-scene" type="button">Reset All</button>
+        </div>
+      </div>
+    </aside>
+
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>
