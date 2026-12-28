@@ -1776,11 +1776,11 @@ function buildWalkerNavGrid() {
   if (staircases.length > 0) {
     box.setFromObject(staircasesRoot);
   }
-  const pad = 4.0;
-  const minX = THREE.MathUtils.clamp((box.isEmpty() ? -8 : box.min.x) - pad, -22, 18);
-  const maxX = THREE.MathUtils.clamp((box.isEmpty() ? 8 : box.max.x) + pad, -18, 22);
-  const minZ = THREE.MathUtils.clamp((box.isEmpty() ? -8 : box.min.z) - pad, -22, 18);
-  const maxZ = THREE.MathUtils.clamp((box.isEmpty() ? 8 : box.max.z) + pad, -18, 22);
+  const pad = 2.6;
+  const minX = THREE.MathUtils.clamp((box.isEmpty() ? -7 : box.min.x) - pad, -22, 18);
+  const maxX = THREE.MathUtils.clamp((box.isEmpty() ? 7 : box.max.x) + pad, -18, 22);
+  const minZ = THREE.MathUtils.clamp((box.isEmpty() ? -7 : box.min.z) - pad, -22, 18);
+  const maxZ = THREE.MathUtils.clamp((box.isEmpty() ? 7 : box.max.z) + pad, -18, 22);
 
   const cols = Math.max(4, Math.ceil((maxX - minX) / NAV_CELL_SIZE));
   const rows = Math.max(4, Math.ceil((maxZ - minZ) / NAV_CELL_SIZE));
@@ -1946,7 +1946,7 @@ function findNearestOpenCellIdx(fromIdx) {
   return bestIdx;
 }
 
-function findNearestUnvisitedPath(startX, startZ) {
+function findNearestUnvisitedPath(startX, startZ, allowReset = true) {
   ensureWalkerNav();
   const { cols, rows, cells } = walkerNav;
   let startIdx = worldToNavIdx(startX, startZ);
@@ -1979,6 +1979,7 @@ function findNearestUnvisitedPath(startX, startZ) {
 
   let targetIdx = -1;
   let bestScore = -Infinity;
+  let hasUnvisitedHighlight = false;
 
   while (open.length > 0) {
     // Pop lowest-cost node (grid is small, <1200 cells)
@@ -2003,6 +2004,8 @@ function findNearestUnvisitedPath(startX, startZ) {
 
     if (curIdx !== startIdx && cur.walkable && !walkerVisited.has(curIdx)) {
       const s = scoreInterestCell(cur, curCost);
+      // Track whether any interesting area (stairs, light pool, or landmark perimeter) remains
+      if (cur.y > 0.2 || s > 2.2) hasUnvisitedHighlight = true;
       // Slight preference for destinations with breathing room off walls
       const clearanceBonus = cur.wallDist >= 2 ? 1.5 : cur.wallDist === 1 ? 0.5 : -2.0;
       if (s + clearanceBonus > bestScore) {
@@ -2040,14 +2043,16 @@ function findNearestUnvisitedPath(startX, startZ) {
     }
   }
 
-  // If every reachable cell was visited, reset and begin a fresh efficient tour
-  if (targetIdx === -1) {
+  // Reset visited history once all interesting spots (stairs, lights, landmarks) are covered,
+  // instead of forcing the walker to trudge through empty outer floor corners.
+  if (allowReset && (targetIdx === -1 || (!hasUnvisitedHighlight && walkerVisited.size > 0))) {
     if (walkerVisited.size > 0) {
       walkerVisited.clear();
-      return findNearestUnvisitedPath(startX, startZ);
+      return findNearestUnvisitedPath(startX, startZ, false);
     }
     return [];
   }
+  if (targetIdx === -1) return [];
 
   // Reconstruct full cell-by-cell path so turns never cut corners into blocks
   const path = [];
