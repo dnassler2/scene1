@@ -587,6 +587,7 @@ function rebuildStairMesh(stair) {
   stair.mesh.position.set(stair.x, stair.baseY, stair.z);
   stair.mesh.rotation.y = THREE.MathUtils.degToRad(stair.rotDeg);
   stair.mesh.name = `staircase-${stair.id}`;
+  if (typeof walkerNavDirty !== "undefined") walkerNavDirty = true;
   updateSelectionVisuals();
 }
 
@@ -1160,7 +1161,7 @@ function resetStaircases() {
 }
 
 // Assemble scene
-buildFloor();
+const floorMesh = buildFloor();
 const starfield = buildStars();
 
 const gridHelper = new THREE.GridHelper(50, 50, "#4c5b75", "#242c3b");
@@ -1178,6 +1179,7 @@ const ui = {
   randomCount: document.getElementById("random-count"),
   randomCountVal: document.getElementById("random-count-val"),
   autoExplore: document.getElementById("auto-explore"),
+  toggleWalker: document.getElementById("toggle-walker"),
   addTopStraight: document.getElementById("add-top-straight"),
   addTopLeft: document.getElementById("add-top-left"),
   addTopRight: document.getElementById("add-top-right"),
@@ -1554,8 +1556,9 @@ function refreshExploreBounds() {
 function setAutoExplore(enabled) {
   autoExplore = enabled;
   ui.autoExplore.classList.toggle("active", enabled);
-  ui.autoExplore.textContent = enabled ? "Stop Explore" : "Auto Explore";
+  ui.autoExplore.textContent = enabled ? "Stop" : "Explore";
   if (enabled) {
+    if (walkerFollowCamera) walkerFollowCamera = false;
     refreshExploreBounds();
     // Seed angle from current camera position so motion starts smoothly with no jump
     const dx = camera.position.x - exploreCenter.x;
@@ -1568,7 +1571,683 @@ function setAutoExplore(enabled) {
 ui.autoExplore.addEventListener("click", () => setAutoExplore(!autoExplore));
 controls.addEventListener("start", () => {
   if (autoExplore) setAutoExplore(false);
+  if (walkerFollowCamera) walkerFollowCamera = false;
 });
+
+// ---------------------------------------------------------------------------
+// Walker Figure (Strolls Plaza, Climbs Stairs, Optional Camera Follow)
+// ---------------------------------------------------------------------------
+let walkerActive = false;
+let walkerFollowCamera = false;
+const walkerQueue = [];
+const walkerTarget = new THREE.Vector3();
+const walkerHeading = { yaw: 0 };
+let walkerWalkPhase = 0;
+let walkerPauseTimer = 0;
+let walkerBlockedTimer = 0;
+let walkerCamAngleOffset = 0.35;
+const walkerDownRay = new THREE.Raycaster();
+const walkerRayOrigin = new THREE.Vector3();
+const walkerDownDir = new THREE.Vector3(0, -1, 0);
+const walkerWallRay = new THREE.Raycaster();
+const walkerWallDir = new THREE.Vector3();
+const walkerDesiredCamPos = new THREE.Vector3();
+const walkerDesiredTarget = new THREE.Vector3();
+const walkerOcclusionRay = new THREE.Raycaster();
+const walkerRayDir = new THREE.Vector3();
+const walkerCandidatePos = new THREE.Vector3();
+
+function isCameraLineClear(fromPoint, toPoint) {
+  walkerRayDir.subVectors(toPoint, fromPoint);
+  const dist = walkerRayDir.length();
+  if (dist < 0.01) return true;
+  walkerRayDir.divideScalar(dist);
+  walkerOcclusionRay.set(fromPoint, walkerRayDir);
+  walkerOcclusionRay.near = 0.2;
+  walkerOcclusionRay.far = dist - 0.15;
+  return walkerOcclusionRay.intersectObjects(staircasesRoot.children, false).length === 0;
+}
+
+function findUnobstructedCameraPos(walkerFocus, baseYaw, dist, height) {
+  // Try the preferred trailing offset first, then sweep around/above to dodge blocks/stairs
+  const angleCandidates = [0, 0.55, -0.55, 1.15, -1.15, 1.8, -1.8, 2.5, -2.5, Math.PI];
+  const heightOffsets = [0, 1.8, 3.6];
+
+  for (const hOff of heightOffsets) {
+    for (const aOff of angleCandidates) {
+      const yaw = baseYaw + aOff;
+      walkerCandidatePos.set(
+        walkerFocus.x + Math.sin(yaw) * dist,
+        Math.max(1.2, walkerFocus.y - 1.25 + height + hOff),
+        walkerFocus.z + Math.cos(yaw) * dist
+      );
+      if (isCameraLineClear(walkerFocus, walkerCandidatePos)) {
+        return { pos: walkerCandidatePos, angleOffsetDelta: aOff };
+      }
+    }
+  }
+
+  // Fallback for tight corners: pull the camera straight in front of the nearest hit
+  const fallbackYaw = baseYaw;
+  walkerCandidatePos.set(
+    walkerFocus.x + Math.sin(fallbackYaw) * dist,
+    Math.max(1.2, walkerFocus.y - 1.25 + height),
+    walkerFocus.z + Math.cos(fallbackYaw) * dist
+  );
+  walkerRayDir.subVectors(walkerCandidatePos, walkerFocus).normalize();
+  walkerOcclusionRay.set(walkerFocus, walkerRayDir);
+  walkerOcclusionRay.near = 0.2;
+  walkerOcclusionRay.far = dist;
+  const hits = walkerOcclusionRay.intersectObjects(staircasesRoot.children, false);
+  if (hits.length > 0) {
+    const safeDist = Math.max(1.8, hits[0].distance - 0.55);
+    walkerCandidatePos.copy(walkerFocus).addScaledVector(walkerRayDir, safeDist);
+    walkerCandidatePos.y = Math.max(1.2, walkerCandidatePos.y);
+  }
+  return { pos: walkerCandidatePos, angleOffsetDelta: 0 };
+}
+
+function createTriangularDipyramidGeometry(radius = 0.44, halfHeight = 0.72) {
+  // Equilateral triangle equator in XZ plane + top and bottom apexes (6 crisp flat faces)
+  const v0 = [radius * Math.cos(0), 0, radius * Math.sin(0)];
+  const v1 = [radius * Math.cos((Math.PI * 2) / 3), 0, radius * Math.sin((Math.PI * 2) / 3)];
+  const v2 = [radius * Math.cos((Math.PI * 4) / 3), 0, radius * Math.sin((Math.PI * 4) / 3)];
+  const top = [0, halfHeight, 0];
+  const bottom = [0, -halfHeight, 0];
+
+  const positions = new Float32Array([
+    // Upper 3 faces (CCW from outside)
+    ...v0, ...top, ...v1,
+    ...v1, ...top, ...v2,
+    ...v2, ...top, ...v0,
+    // Lower 3 faces (CCW from outside)
+    ...v1, ...bottom, ...v0,
+    ...v2, ...bottom, ...v1,
+    ...v0, ...bottom, ...v2,
+  ]);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createWalker() {
+  const root = new THREE.Group();
+  root.name = "scene-walker";
+
+  const bodyPivot = new THREE.Group();
+  bodyPivot.position.set(0, 1.12, 0);
+
+  const geo = createTriangularDipyramidGeometry(0.42, 0.72);
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: "#dce8f5",
+    emissive: "#6ea8c9",
+    emissiveIntensity: 0.28,
+    roughness: 0.35,
+    metalness: 0.3,
+    flatShading: true,
+  });
+  const body = new THREE.Mesh(geo, bodyMat);
+  body.castShadow = true;
+  body.receiveShadow = true;
+  bodyPivot.add(body);
+
+  // Crisp glowing geometric edges so the silhouette pops against the dark sky
+  const edges = new THREE.LineSegments(
+    new THREE.EdgesGeometry(geo),
+    new THREE.LineBasicMaterial({ color: "#ffe6b8", transparent: true, opacity: 0.85 })
+  );
+  bodyPivot.add(edges);
+
+  root.add(bodyPivot);
+
+  // Subtle personal lantern light so the dipyramid softly lights nearby concrete steps
+  const lamp = new THREE.PointLight("#ffe1ae", 7.5, 6.5, 2);
+  lamp.position.set(0, 1.15, 0.35);
+  lamp.castShadow = false;
+  root.add(lamp);
+
+  root.visible = false;
+  scene.add(root);
+
+  return { root, bodyPivot };
+}
+
+const walker = createWalker();
+
+function sampleWalkSurface(x, z, currentY) {
+  walkerRayOrigin.set(x, currentY + 0.85, z);
+  walkerDownRay.set(walkerRayOrigin, walkerDownDir);
+  walkerDownRay.far = currentY + 6.0;
+
+  const targets = [floorMesh, ...staircasesRoot.children];
+  const hits = walkerDownRay.intersectObjects(targets, false);
+  if (hits.length === 0) return null;
+  return hits[0].point.y;
+}
+
+function getStairLocalWorldPoint(stair, lx, lz) {
+  const rad = THREE.MathUtils.degToRad(stair.rotDeg);
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return new THREE.Vector3(
+    stair.x + lx * cos + lz * sin,
+    stair.baseY,
+    stair.z - lx * sin + lz * cos
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Walker Navigation Grid (BFS Shortest-Path & Full-Coverage Explorer)
+// ---------------------------------------------------------------------------
+const NAV_CELL_SIZE = 0.9;
+let walkerNavDirty = true;
+let walkerNav = null;
+const walkerVisited = new Set();
+const walkerNormalMat = new THREE.Matrix3();
+const walkerHitNormal = new THREE.Vector3();
+
+function markWalkerNavDirty() {
+  walkerNavDirty = true;
+}
+
+function sampleNavCell(x, z) {
+  walkerRayOrigin.set(x, 40, z);
+  walkerDownRay.set(walkerRayOrigin, walkerDownDir);
+  walkerDownRay.far = 45;
+  const targets = [floorMesh, ...staircasesRoot.children];
+  const hits = walkerDownRay.intersectObjects(targets, false);
+  if (hits.length === 0) return null;
+
+  const hit = hits[0];
+  let normalY = 1;
+  if (hit.face) {
+    walkerNormalMat.getNormalMatrix(hit.object.matrixWorld);
+    walkerHitNormal.copy(hit.face.normal).applyMatrix3(walkerNormalMat).normalize();
+    normalY = walkerHitNormal.y;
+  }
+
+  return { y: hit.point.y, walkable: normalY > 0.72 };
+}
+
+function buildWalkerNavGrid() {
+  const box = new THREE.Box3();
+  if (staircases.length > 0) {
+    box.setFromObject(staircasesRoot);
+  }
+  const pad = 4.0;
+  const minX = THREE.MathUtils.clamp((box.isEmpty() ? -8 : box.min.x) - pad, -22, 18);
+  const maxX = THREE.MathUtils.clamp((box.isEmpty() ? 8 : box.max.x) + pad, -18, 22);
+  const minZ = THREE.MathUtils.clamp((box.isEmpty() ? -8 : box.min.z) - pad, -22, 18);
+  const maxZ = THREE.MathUtils.clamp((box.isEmpty() ? 8 : box.max.z) + pad, -18, 22);
+
+  const cols = Math.max(4, Math.ceil((maxX - minX) / NAV_CELL_SIZE));
+  const rows = Math.max(4, Math.ceil((maxZ - minZ) / NAV_CELL_SIZE));
+  const cells = new Array(cols * rows);
+
+  for (let iz = 0; iz < rows; iz++) {
+    for (let ix = 0; ix < cols; ix++) {
+      const wx = minX + (ix + 0.5) * NAV_CELL_SIZE;
+      const wz = minZ + (iz + 0.5) * NAV_CELL_SIZE;
+      const sample = sampleNavCell(wx, wz);
+      cells[iz * cols + ix] = sample
+        ? { ix, iz, x: wx, z: wz, y: sample.y, walkable: sample.walkable, wallDist: 2 }
+        : { ix, iz, x: wx, z: wz, y: 0, walkable: false, wallDist: 0 };
+    }
+  }
+
+  // Compute wall clearance (0 = next to sheer wall/unwalkable, 1 = one cell out, 2 = wide open)
+  const ortho = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    if (!c.walkable) {
+      c.wallDist = 0;
+      continue;
+    }
+    let touchesWall = false;
+    for (const [dx, dz] of ortho) {
+      const nx = c.ix + dx;
+      const nz = c.iz + dz;
+      if (nx < 0 || nx >= cols || nz < 0 || nz >= rows) {
+        touchesWall = true;
+        break;
+      }
+      const nb = cells[nz * cols + nx];
+      if (!nb.walkable || Math.abs(nb.y - c.y) > 0.62) {
+        touchesWall = true;
+        break;
+      }
+    }
+    c.wallDist = touchesWall ? 0 : 1;
+  }
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    if (c.wallDist !== 1) continue;
+    let nearZero = false;
+    for (const [dx, dz] of ortho) {
+      const nx = c.ix + dx;
+      const nz = c.iz + dz;
+      if (nx >= 0 && nx < cols && nz >= 0 && nz < rows) {
+        if (cells[nz * cols + nx].wallDist === 0) {
+          nearZero = true;
+          break;
+        }
+      }
+    }
+    if (!nearZero) c.wallDist = 2;
+  }
+
+  walkerNav = { minX, minZ, cols, rows, cells };
+  walkerNavDirty = false;
+}
+
+function ensureWalkerNav() {
+  if (walkerNavDirty || !walkerNav) {
+    buildWalkerNavGrid();
+    walkerVisited.clear();
+  }
+}
+
+function worldToNavIdx(x, z) {
+  if (!walkerNav) return -1;
+  const ix = THREE.MathUtils.clamp(
+    Math.floor((x - walkerNav.minX) / NAV_CELL_SIZE),
+    0,
+    walkerNav.cols - 1
+  );
+  const iz = THREE.MathUtils.clamp(
+    Math.floor((z - walkerNav.minZ) / NAV_CELL_SIZE),
+    0,
+    walkerNav.rows - 1
+  );
+  return iz * walkerNav.cols + ix;
+}
+
+function markCellAreaVisited(x, z) {
+  if (!walkerNav) return;
+  const cIdx = worldToNavIdx(x, z);
+  if (cIdx < 0) return;
+  const cell = walkerNav.cells[cIdx];
+  const { cols, rows } = walkerNav;
+  for (let dz = -1; dz <= 1; dz++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const nx = cell.ix + dx;
+      const nz = cell.iz + dz;
+      if (nx >= 0 && nx < cols && nz >= 0 && nz < rows) {
+        walkerVisited.add(nz * cols + nx);
+      }
+    }
+  }
+}
+
+function scoreInterestCell(cell, bfsDist) {
+  let score = 0;
+
+  // Strongly favor elevated stair treads & high landings for dramatic climbs
+  if (cell.y > 0.2) {
+    score += 3.0 + cell.y * 2.2;
+  }
+
+  // Favor pools of light directly beneath hovering point lights
+  for (const light of pointLights) {
+    const ld = Math.hypot(cell.x - light.x, cell.z - light.z);
+    if (ld < 4.5) {
+      score += (1 - ld / 4.5) * 4.5;
+    }
+  }
+
+  // Favor strolling close to pyramids and monolith towers (scenic perimeter)
+  for (const obj of staircases) {
+    if (obj.type !== "block" && obj.type !== "pyramid") continue;
+    const od = Math.hypot(cell.x - obj.x, cell.z - obj.z);
+    if (od >= 1.2 && od <= 3.6) {
+      score += obj.type === "pyramid" ? 3.2 : 2.2;
+    }
+  }
+
+  // Strongly encourage meaningful journeys across the scene instead of hopping a few steps away
+  if (bfsDist < 5) {
+    score -= 6.0;
+  } else if (bfsDist < 8) {
+    score -= 1.8;
+  } else {
+    score -= (bfsDist - 8) * 0.1;
+  }
+
+  // Slight organic variation so each tour feels fresh
+  score += Math.random() * 1.4;
+  return score;
+}
+
+function findNearestOpenCellIdx(fromIdx) {
+  const { cols, rows, cells } = walkerNav;
+  const origin = cells[fromIdx];
+  let bestIdx = -1;
+  let bestDistSq = Infinity;
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    if (!c.walkable) continue;
+    const dx = c.ix - origin.ix;
+    const dz = c.iz - origin.iz;
+    const dSq = dx * dx + dz * dz;
+    // Prefer slightly open cells when recovering
+    const bias = c.wallDist >= 1 ? 0 : 1.5;
+    if (dSq + bias < bestDistSq) {
+      bestDistSq = dSq + bias;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+function findNearestUnvisitedPath(startX, startZ) {
+  ensureWalkerNav();
+  const { cols, rows, cells } = walkerNav;
+  let startIdx = worldToNavIdx(startX, startZ);
+  if (startIdx < 0) return [];
+
+  // If the walker's current cell is non-walkable (e.g., clipped beside a wall after editing),
+  // snap the search origin to the nearest walkable cell so planning never returns empty.
+  if (!cells[startIdx].walkable) {
+    const recoveryIdx = findNearestOpenCellIdx(startIdx);
+    if (recoveryIdx === -1) return [];
+    startIdx = recoveryIdx;
+  }
+
+  // Cost-aware Dijkstra: penalizes wall-hugging cells so paths naturally glide
+  // through open aisles and stair centers instead of scraping along walls.
+  const cost = new Float32Array(cells.length);
+  cost.fill(Infinity);
+  const parent = new Int32Array(cells.length);
+  parent.fill(-1);
+  const settled = new Uint8Array(cells.length);
+  const open = [startIdx];
+  cost[startIdx] = 0;
+
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+
+  let targetIdx = -1;
+  let bestScore = -Infinity;
+
+  while (open.length > 0) {
+    // Pop lowest-cost node (grid is small, <1200 cells)
+    let bestPos = 0;
+    let bestVal = cost[open[0]];
+    for (let i = 1; i < open.length; i++) {
+      const v = cost[open[i]];
+      if (v < bestVal) {
+        bestVal = v;
+        bestPos = i;
+      }
+    }
+    const curIdx = open[bestPos];
+    open[bestPos] = open[open.length - 1];
+    open.pop();
+
+    if (settled[curIdx]) continue;
+    settled[curIdx] = 1;
+
+    const cur = cells[curIdx];
+    const curCost = cost[curIdx];
+
+    if (curIdx !== startIdx && cur.walkable && !walkerVisited.has(curIdx)) {
+      const s = scoreInterestCell(cur, curCost);
+      // Slight preference for destinations with breathing room off walls
+      const clearanceBonus = cur.wallDist >= 2 ? 1.5 : cur.wallDist === 1 ? 0.5 : -2.0;
+      if (s + clearanceBonus > bestScore) {
+        bestScore = s + clearanceBonus;
+        targetIdx = curIdx;
+      }
+    }
+
+    for (const [dx, dz] of dirs) {
+      const nx = cur.ix + dx;
+      const nz = cur.iz + dz;
+      if (nx < 0 || nx >= cols || nz < 0 || nz >= rows) continue;
+      const nIdx = nz * cols + nx;
+      if (settled[nIdx]) continue;
+      const nb = cells[nIdx];
+      if (!nb.walkable) continue;
+      // Allow stepping up/down stairs smoothly, block sheer block walls
+      if (Math.abs(nb.y - cur.y) > 0.62) continue;
+
+      // Extra cost for cells hugging sheer walls on the floor so routes steer clear
+      const wallPenalty =
+        nb.y < 0.15
+          ? nb.wallDist === 0
+            ? 3.8
+            : nb.wallDist === 1
+            ? 0.9
+            : 0
+          : 0;
+      const nextCost = curCost + 1 + wallPenalty;
+      if (nextCost < cost[nIdx]) {
+        cost[nIdx] = nextCost;
+        parent[nIdx] = curIdx;
+        open.push(nIdx);
+      }
+    }
+  }
+
+  // If every reachable cell was visited, reset and begin a fresh efficient tour
+  if (targetIdx === -1) {
+    if (walkerVisited.size > 0) {
+      walkerVisited.clear();
+      return findNearestUnvisitedPath(startX, startZ);
+    }
+    return [];
+  }
+
+  // Reconstruct full cell-by-cell path so turns never cut corners into blocks
+  const path = [];
+  let trace = targetIdx;
+  while (trace !== -1 && trace !== startIdx) {
+    const c = cells[trace];
+    path.push(new THREE.Vector3(c.x, c.y, c.z));
+    trace = parent[trace];
+  }
+  path.reverse();
+  return path;
+}
+
+function enqueueNextWalkerRoute() {
+  const pos = walker.root.position;
+  const path = findNearestUnvisitedPath(pos.x, pos.z);
+  if (path.length > 0) {
+    walkerQueue.push(...path);
+    return;
+  }
+
+  // Safe fallback if scene is empty or completely unreachable
+  const theta = randRange(0, Math.PI * 2);
+  const radius = randRange(2.8, 9.0);
+  walkerQueue.push(new THREE.Vector3(Math.cos(theta) * radius, 0, Math.sin(theta) * radius));
+}
+
+function advanceWalkerTarget() {
+  if (walkerQueue.length === 0) enqueueNextWalkerRoute();
+  const next = walkerQueue.shift();
+  walkerTarget.copy(next);
+}
+
+function setWalkerActive(enabled) {
+  walkerActive = enabled;
+  walker.root.visible = enabled;
+  ui.toggleWalker.classList.toggle("active", enabled);
+  ui.toggleWalker.textContent = enabled ? "Stop Walk" : "Walker";
+
+  if (enabled) {
+    if (autoExplore) setAutoExplore(false);
+    walkerNavDirty = true;
+    walkerVisited.clear();
+    walkerQueue.length = 0;
+    walkerPauseTimer = 0;
+    walkerBlockedTimer = 0;
+
+    // Spawn at a nice open entry point (front of first grounded staircase if present)
+    const groundStair = staircases.find((s) => s.type === "stair" && s.baseY < 0.25);
+    let startX = 0;
+    let startZ = 4.2;
+    if (groundStair) {
+      const p = getStairLocalWorldPoint(groundStair, 0, 1.4);
+      startX = p.x;
+      startZ = p.z;
+    }
+    const groundY = sampleWalkSurface(startX, startZ, 0) ?? 0;
+    walker.root.position.set(startX, groundY, startZ);
+    walkerHeading.yaw = 0;
+    walker.root.rotation.y = walkerHeading.yaw;
+    walkerFollowCamera = true;
+    ensureWalkerNav();
+    markCellAreaVisited(startX, startZ);
+    advanceWalkerTarget();
+  } else {
+    walkerFollowCamera = false;
+  }
+}
+
+ui.toggleWalker.addEventListener("click", () => setWalkerActive(!walkerActive));
+
+function isStepClearOfWalls(fromPos, yaw, stepDist) {
+  const clearRadius = 0.42;
+  const moveX = Math.sin(yaw);
+  const moveZ = Math.cos(yaw);
+
+  // Compact body-radius safety ray (trusts the clearance-aware nav path instead of fighting walls)
+  walkerWallDir.set(moveX, 0, moveZ);
+  walkerRayOrigin.set(fromPos.x, fromPos.y + 0.85, fromPos.z);
+  walkerWallRay.set(walkerRayOrigin, walkerWallDir);
+  walkerWallRay.near = 0.05;
+  walkerWallRay.far = stepDist + clearRadius;
+  if (walkerWallRay.intersectObjects(staircasesRoot.children, false).length > 0) {
+    return { ok: false, surfaceY: null };
+  }
+
+  // Foot-level surface check: allow stepping up stairs (<= 0.56m), block sheer walls
+  const nextX = fromPos.x + moveX * stepDist;
+  const nextZ = fromPos.z + moveZ * stepDist;
+  const surfaceY = sampleWalkSurface(nextX, nextZ, fromPos.y);
+  if (surfaceY === null || surfaceY - fromPos.y > 0.56) {
+    return { ok: false, surfaceY: null };
+  }
+
+  return { ok: true, surfaceY };
+}
+
+function updateWalker(dt) {
+  if (!walkerActive) return;
+
+  const pos = walker.root.position;
+  let speed = 0;
+
+  if (walkerPauseTimer > 0) {
+    walkerPauseTimer -= dt;
+  } else {
+    const dx = walkerTarget.x - pos.x;
+    const dz = walkerTarget.z - pos.z;
+    const dist = Math.hypot(dx, dz);
+    const arriveDist = walkerQueue.length > 0 ? 0.48 : 0.32;
+
+    if (dist < arriveDist) {
+      if (walkerQueue.length === 0) {
+        // Brief scenic pause only at the end of a route, keeping exploration flowing smoothly
+        walkerPauseTimer = randRange(0.35, 0.75);
+      }
+      advanceWalkerTarget();
+    } else {
+      const targetYaw = Math.atan2(dx, dz);
+      let diff = targetYaw - walkerHeading.yaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      walkerHeading.yaw += diff * Math.min(1, dt * 7.5);
+
+      const moveSpeed = 2.05;
+      const stepDist = moveSpeed * dt;
+
+      // Turn smoothly toward the waypoint before stepping forward so walls beside us
+      // don't falsely trigger a blocked state while turning around.
+      if (Math.abs(diff) > 0.7) {
+        walkerBlockedTimer = 0;
+      } else {
+        const result = isStepClearOfWalls(pos, walkerHeading.yaw, stepDist);
+        if (result.ok) {
+          pos.x += Math.sin(walkerHeading.yaw) * stepDist;
+          pos.z += Math.cos(walkerHeading.yaw) * stepDist;
+          pos.y += (result.surfaceY - pos.y) * Math.min(1, dt * 14);
+          markCellAreaVisited(pos.x, pos.z);
+          speed = moveSpeed;
+          walkerBlockedTimer = 0;
+        } else {
+          // Wait briefly while finishing turn, then replan cleanly to a new open target
+          walkerBlockedTimer += dt;
+          if (walkerBlockedTimer > 0.45) {
+            walkerBlockedTimer = 0;
+            // Slide slightly toward the current target's cell center only if stuck in place
+            markCellAreaVisited(walkerTarget.x, walkerTarget.z);
+            walkerQueue.length = 0;
+            const curIdx = worldToNavIdx(pos.x, pos.z);
+            const openIdx = curIdx >= 0 ? findNearestOpenCellIdx(curIdx) : -1;
+            if (openIdx >= 0 && walkerNav && walkerNav.cells[openIdx]) {
+              const oc = walkerNav.cells[openIdx];
+              const pullX = oc.x - pos.x;
+              const pullZ = oc.z - pos.z;
+              const pullDist = Math.hypot(pullX, pullZ);
+              if (pullDist > 0.05 && pullDist < 1.8) {
+                pos.x += (pullX / pullDist) * Math.min(0.25, pullDist);
+                pos.z += (pullZ / pullDist) * Math.min(0.25, pullDist);
+                pos.y = oc.y;
+              }
+            }
+            enqueueNextWalkerRoute();
+            advanceWalkerTarget();
+          }
+        }
+      }
+    }
+  }
+
+  walker.root.rotation.y = walkerHeading.yaw;
+
+  // Animate abstract triangular dipyramid: gentle hover bob, slow spin, and forward lean
+  walkerWalkPhase += dt * (speed > 0.1 ? 3.2 : 1.3);
+  walker.bodyPivot.position.y = 1.12 + Math.sin(walkerWalkPhase * 1.4) * 0.12;
+  walker.bodyPivot.rotation.y += dt * (speed > 0.1 ? 0.9 : 0.45);
+  const desiredTilt = speed > 0.1 ? 0.2 : 0;
+  walker.bodyPivot.rotation.x += (desiredTilt - walker.bodyPivot.rotation.x) * Math.min(1, dt * 5);
+
+  // Smooth third-person follow camera focused on the walker with occlusion avoidance
+  if (walkerFollowCamera) {
+    const followDist = 6.2;
+    const followHeight = 3.2;
+    const baseYaw = walkerHeading.yaw + Math.PI + walkerCamAngleOffset;
+    walkerDesiredTarget.set(pos.x, pos.y + 1.2, pos.z);
+
+    const best = findUnobstructedCameraPos(walkerDesiredTarget, baseYaw, followDist, followHeight);
+    walkerDesiredCamPos.copy(best.pos);
+
+    const isBlockedNow = !isCameraLineClear(walkerDesiredTarget, camera.position);
+    // React faster when currently obstructed so the walker immediately pops back into view
+    const smooth = 1 - Math.exp(-dt * (isBlockedNow ? 7.5 : 2.8));
+    camera.position.lerp(walkerDesiredCamPos, smooth);
+    controls.target.lerp(walkerDesiredTarget, smooth);
+
+    // Gently adopt clear alternate angle so the camera doesn't jitter back behind the obstacle
+    if (best.angleOffsetDelta !== 0) {
+      walkerCamAngleOffset += best.angleOffsetDelta * Math.min(1, dt * 1.4);
+    }
+  }
+}
 
 // Add staircase / solid block buttons
 ui.addTopStraight.addEventListener("click", () => {
@@ -1863,6 +2542,9 @@ window.addEventListener("keydown", (e) => {
   } else if (e.code === "Space") {
     e.preventDefault();
     setAutoExplore(!autoExplore);
+  } else if (e.key === "w" || e.key === "W") {
+    e.preventDefault();
+    setWalkerActive(!walkerActive);
   } else if (e.key === "Escape" && selectedStairIds.size > 0) {
     setSingleSelection(null);
     updateSelectionVisuals();
@@ -2004,6 +2686,7 @@ function endDrag() {
   pendingDragSnapshot = null;
   if (draggingItem) {
     draggingItem = null;
+    walkerNavDirty = true;
     controls.enabled = true;
     renderer.domElement.style.cursor = "grab";
   }
@@ -2095,6 +2778,8 @@ function animate() {
     camera.position.lerp(exploreDesiredPos, smooth);
     controls.target.lerp(exploreDesiredTarget, smooth);
   }
+
+  updateWalker(dt);
 
   for (const item of pointLights) {
     const bobOffset = item.hover ? Math.sin(t * 1.15 + item.phase) * 0.28 : 0;

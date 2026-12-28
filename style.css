@@ -277,9 +277,10 @@ body {
   border-color: rgba(255, 215, 154, 0.7);
 }
 
-#auto-explore {
+#auto-explore,
+#toggle-walker {
   width: 100%;
-  padding: 8px 10px;
+  padding: 8px 6px;
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.08);
@@ -291,7 +292,8 @@ body {
   transition: background 0.15s ease, border-color 0.15s ease;
 }
 
-#auto-explore:hover {
+#auto-explore:hover,
+#toggle-walker:hover {
   background: rgba(255, 255, 255, 0.16);
 }
 
@@ -299,6 +301,12 @@ body {
   background: rgba(124, 183, 255, 0.22);
   border-color: rgba(124, 183, 255, 0.68);
   color: #d6eaff;
+}
+
+#toggle-walker.active {
+  background: rgba(130, 232, 198, 0.22);
+  border-color: rgba(130, 232, 198, 0.68);
+  color: #d6fff0;
 }
 
 .danger-btn {
