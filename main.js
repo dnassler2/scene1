@@ -14,7 +14,7 @@ const DEFAULTS = {
   starBrightness: 1.0,
   fogDensity: 0.014,
   newHeight: 2.8,
-  randomSceneCount: 12,
+  randomSceneCount: 60,
   showGrid: false,
   cameraPos: new THREE.Vector3(11.5, 6.8, 13.5),
   cameraTarget: new THREE.Vector3(0, 1.8, -0.5),
@@ -819,12 +819,14 @@ function pickRandom(arr) {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
-function generateRandomScene() {
-  pushUndoSnapshot();
+function generateRandomScene(recordUndo = true) {
+  if (recordUndo) pushUndoSnapshot();
   clearAllObjects();
   clearAllLights();
 
   const targetCount = Math.max(1, Math.round(state.randomSceneCount));
+  const maxScatterRadius = targetCount > 24 ? 19.5 : 12.5;
+  const maxSafety = Math.max(100, targetCount * 4);
 
   const LIGHT_PALETTES = [
     ["#fff1d6", "#7cb7ff", "#ffb978"],
@@ -903,11 +905,11 @@ function generateRandomScene() {
 
   // 3. Fill any remaining count with accent plinth blocks, pyramids, and stairs
   let safety = 0;
-  while (staircases.length < targetCount && safety < 100) {
+  while (staircases.length < targetCount && safety < maxSafety) {
     safety++;
     const remaining = targetCount - staircases.length;
     const theta = randRange(0, Math.PI * 2);
-    const radius = randRange(4.8, 12.5);
+    const radius = randRange(4.8, maxScatterRadius);
     const roll = Math.random();
 
     if (roll < 0.58) {
@@ -990,11 +992,12 @@ function generateRandomScene() {
   refreshLightUI();
 
   // Slightly pull camera back for a dramatic framing of the generated scene
+  const camDist = targetCount > 24 ? 26 : 18;
   const camAngle = randRange(0.55, 0.95);
   camera.position.set(
-    Math.sin(camAngle) * 18,
-    randRange(8.5, 11.5),
-    Math.cos(camAngle) * 18
+    Math.sin(camAngle) * camDist,
+    randRange(targetCount > 24 ? 11.5 : 8.5, targetCount > 24 ? 15.0 : 11.5),
+    Math.cos(camAngle) * camDist
   );
   controls.target.set(0, heroHeight * 0.45, 0);
   controls.update();
@@ -1527,7 +1530,7 @@ ui.togglePanel.addEventListener("click", () => {
   ui.togglePanel.innerHTML = collapsed ? "+" : "&minus;";
 });
 
-ui.randomScene.addEventListener("click", generateRandomScene);
+ui.randomScene.addEventListener("click", () => generateRandomScene(true));
 ui.randomCount.addEventListener("input", (e) => {
   state.randomSceneCount = Number(e.target.value);
   ui.randomCountVal.textContent = String(state.randomSceneCount);
@@ -1586,6 +1589,11 @@ let walkerWalkPhase = 0;
 let walkerPauseTimer = 0;
 let walkerBlockedTimer = 0;
 let walkerCamAngleOffset = 0.35;
+let walkerCamYaw = 0;
+let walkerCamHeightOffset = 0;
+let walkerCamBlockedTimer = 0;
+let walkerCamGoalYaw = 0;
+let walkerCamGoalHeight = 0;
 const walkerDownRay = new THREE.Raycaster();
 const walkerRayOrigin = new THREE.Vector3();
 const walkerDownDir = new THREE.Vector3(0, -1, 0);
@@ -1745,8 +1753,11 @@ const NAV_CELL_SIZE = 0.9;
 let walkerNavDirty = true;
 let walkerNav = null;
 const walkerVisited = new Set();
+const walkerBlockedCells = new Set();
 const walkerNormalMat = new THREE.Matrix3();
 const walkerHitNormal = new THREE.Vector3();
+const walkerProgressPos = new THREE.Vector3();
+let walkerStuckTimer = 0;
 
 function markWalkerNavDirty() {
   walkerNavDirty = true;
@@ -1851,6 +1862,7 @@ function ensureWalkerNav() {
   if (walkerNavDirty || !walkerNav) {
     buildWalkerNavGrid();
     walkerVisited.clear();
+    walkerBlockedCells.clear();
   }
 }
 
@@ -2002,7 +2014,7 @@ function findNearestUnvisitedPath(startX, startZ, allowReset = true) {
     const cur = cells[curIdx];
     const curCost = cost[curIdx];
 
-    if (curIdx !== startIdx && cur.walkable && !walkerVisited.has(curIdx)) {
+    if (curIdx !== startIdx && cur.walkable && !walkerVisited.has(curIdx) && !walkerBlockedCells.has(curIdx)) {
       const s = scoreInterestCell(cur, curCost);
       // Track whether any interesting area (stairs, light pool, or landmark perimeter) remains
       if (cur.y > 0.2 || s > 2.2) hasUnvisitedHighlight = true;
@@ -2019,7 +2031,7 @@ function findNearestUnvisitedPath(startX, startZ, allowReset = true) {
       const nz = cur.iz + dz;
       if (nx < 0 || nx >= cols || nz < 0 || nz >= rows) continue;
       const nIdx = nz * cols + nx;
-      if (settled[nIdx]) continue;
+      if (settled[nIdx] || walkerBlockedCells.has(nIdx)) continue;
       const nb = cells[nIdx];
       if (!nb.walkable) continue;
       // Allow stepping up/down stairs smoothly, block sheer block walls
@@ -2044,13 +2056,12 @@ function findNearestUnvisitedPath(startX, startZ, allowReset = true) {
   }
 
   // Reset visited history once all interesting spots (stairs, lights, landmarks) are covered,
-  // instead of forcing the walker to trudge through empty outer floor corners.
+  // keeping the immediate spot around the walker marked so it departs to a new area.
   if (allowReset && (targetIdx === -1 || (!hasUnvisitedHighlight && walkerVisited.size > 0))) {
-    if (walkerVisited.size > 0) {
-      walkerVisited.clear();
-      return findNearestUnvisitedPath(startX, startZ, false);
-    }
-    return [];
+    walkerVisited.clear();
+    walkerBlockedCells.clear();
+    markCellAreaVisited(startX, startZ);
+    return findNearestUnvisitedPath(startX, startZ, false);
   }
   if (targetIdx === -1) return [];
 
@@ -2096,9 +2107,11 @@ function setWalkerActive(enabled) {
     if (autoExplore) setAutoExplore(false);
     walkerNavDirty = true;
     walkerVisited.clear();
+    walkerBlockedCells.clear();
     walkerQueue.length = 0;
     walkerPauseTimer = 0;
     walkerBlockedTimer = 0;
+    walkerStuckTimer = 0;
 
     // Spawn at a nice open entry point (front of first grounded staircase if present)
     const groundStair = staircases.find((s) => s.type === "stair" && s.baseY < 0.25);
@@ -2111,8 +2124,14 @@ function setWalkerActive(enabled) {
     }
     const groundY = sampleWalkSurface(startX, startZ, 0) ?? 0;
     walker.root.position.set(startX, groundY, startZ);
+    walkerProgressPos.copy(walker.root.position);
     walkerHeading.yaw = 0;
     walker.root.rotation.y = walkerHeading.yaw;
+    walkerCamYaw = Math.PI + walkerCamAngleOffset;
+    walkerCamGoalYaw = walkerCamYaw;
+    walkerCamHeightOffset = 0;
+    walkerCamGoalHeight = 0;
+    walkerCamBlockedTimer = 0;
     walkerFollowCamera = true;
     ensureWalkerNav();
     markCellAreaVisited(startX, startZ);
@@ -2194,30 +2213,44 @@ function updateWalker(dt) {
           speed = moveSpeed;
           walkerBlockedTimer = 0;
         } else {
-          // Wait briefly while finishing turn, then replan cleanly to a new open target
+          // Wait briefly while finishing turn, then blacklist the blocked cell & replan
           walkerBlockedTimer += dt;
-          if (walkerBlockedTimer > 0.45) {
+          if (walkerBlockedTimer > 0.35) {
             walkerBlockedTimer = 0;
-            // Slide slightly toward the current target's cell center only if stuck in place
+            const tIdx = worldToNavIdx(walkerTarget.x, walkerTarget.z);
+            if (tIdx >= 0) walkerBlockedCells.add(tIdx);
             markCellAreaVisited(walkerTarget.x, walkerTarget.z);
             walkerQueue.length = 0;
-            const curIdx = worldToNavIdx(pos.x, pos.z);
-            const openIdx = curIdx >= 0 ? findNearestOpenCellIdx(curIdx) : -1;
-            if (openIdx >= 0 && walkerNav && walkerNav.cells[openIdx]) {
-              const oc = walkerNav.cells[openIdx];
-              const pullX = oc.x - pos.x;
-              const pullZ = oc.z - pos.z;
-              const pullDist = Math.hypot(pullX, pullZ);
-              if (pullDist > 0.05 && pullDist < 1.8) {
-                pos.x += (pullX / pullDist) * Math.min(0.25, pullDist);
-                pos.z += (pullZ / pullDist) * Math.min(0.25, pullDist);
-                pos.y = oc.y;
-              }
-            }
             enqueueNextWalkerRoute();
             advanceWalkerTarget();
           }
         }
+      }
+    }
+
+    // Hard watchdog: if the walker hasn't made meaningful progress in 1.8s,
+    // recover to the nearest open walkable cell and start a fresh route.
+    if (pos.distanceTo(walkerProgressPos) > 0.3) {
+      walkerProgressPos.copy(pos);
+      walkerStuckTimer = 0;
+    } else {
+      walkerStuckTimer += dt;
+      if (walkerStuckTimer > 1.8) {
+        walkerStuckTimer = 0;
+        const tIdx = worldToNavIdx(walkerTarget.x, walkerTarget.z);
+        if (tIdx >= 0) walkerBlockedCells.add(tIdx);
+        walkerQueue.length = 0;
+        const curIdx = worldToNavIdx(pos.x, pos.z);
+        if (curIdx >= 0 && walkerNav) {
+          const openIdx = findNearestOpenCellIdx(curIdx);
+          if (openIdx >= 0) {
+            const oc = walkerNav.cells[openIdx];
+            pos.set(oc.x, oc.y, oc.z);
+          }
+        }
+        walkerProgressPos.copy(pos);
+        enqueueNextWalkerRoute();
+        advanceWalkerTarget();
       }
     }
   }
@@ -2231,26 +2264,79 @@ function updateWalker(dt) {
   const desiredTilt = speed > 0.1 ? 0.2 : 0;
   walker.bodyPivot.rotation.x += (desiredTilt - walker.bodyPivot.rotation.x) * Math.min(1, dt * 5);
 
-  // Smooth third-person follow camera focused on the walker with occlusion avoidance
+  // Smooth cinema-gimbal follow camera focused on the walker with calm occlusion avoidance
   if (walkerFollowCamera) {
-    const followDist = 6.2;
-    const followHeight = 3.2;
-    const baseYaw = walkerHeading.yaw + Math.PI + walkerCamAngleOffset;
+    const followDist = 6.8;
+    const baseFollowHeight = 3.8;
     walkerDesiredTarget.set(pos.x, pos.y + 1.2, pos.z);
 
-    const best = findUnobstructedCameraPos(walkerDesiredTarget, baseYaw, followDist, followHeight);
-    walkerDesiredCamPos.copy(best.pos);
+    // Gently follow the walker's general heading without whipping on sharp corner turns
+    const desiredBaseYaw = walkerHeading.yaw + Math.PI + walkerCamAngleOffset;
+    let baseYawDiff = desiredBaseYaw - walkerCamGoalYaw;
+    while (baseYawDiff > Math.PI) baseYawDiff -= Math.PI * 2;
+    while (baseYawDiff < -Math.PI) baseYawDiff += Math.PI * 2;
+    // Only drift gradually toward heading when our current line of sight is comfortable
+    const currentGoalPos = walkerCandidatePos.set(
+      walkerDesiredTarget.x + Math.sin(walkerCamGoalYaw) * followDist,
+      Math.max(1.8, walkerDesiredTarget.y - 1.2 + baseFollowHeight + walkerCamGoalHeight),
+      walkerDesiredTarget.z + Math.cos(walkerCamGoalYaw) * followDist
+    );
+    const currentGoalClear = isCameraLineClear(walkerDesiredTarget, currentGoalPos);
 
-    const isBlockedNow = !isCameraLineClear(walkerDesiredTarget, camera.position);
-    // React faster when currently obstructed so the walker immediately pops back into view
-    const smooth = 1 - Math.exp(-dt * (isBlockedNow ? 7.5 : 2.8));
-    camera.position.lerp(walkerDesiredCamPos, smooth);
-    controls.target.lerp(walkerDesiredTarget, smooth);
-
-    // Gently adopt clear alternate angle so the camera doesn't jitter back behind the obstacle
-    if (best.angleOffsetDelta !== 0) {
-      walkerCamAngleOffset += best.angleOffsetDelta * Math.min(1, dt * 1.4);
+    if (currentGoalClear) {
+      walkerCamBlockedTimer = 0;
+      // Calmly return height toward natural follow elevation when clear
+      walkerCamGoalHeight += (0 - walkerCamGoalHeight) * Math.min(1, dt * 0.45);
+      // Only let heading gently nudge the goal yaw if the candidate direction is also clear
+      const nudgeYaw = walkerCamGoalYaw + baseYawDiff * Math.min(1, dt * 0.55);
+      const nudgePos = walkerDesiredCamPos.set(
+        walkerDesiredTarget.x + Math.sin(nudgeYaw) * followDist,
+        Math.max(1.8, walkerDesiredTarget.y - 1.2 + baseFollowHeight + walkerCamGoalHeight),
+        walkerDesiredTarget.z + Math.cos(nudgeYaw) * followDist
+      );
+      if (isCameraLineClear(walkerDesiredTarget, nudgePos)) {
+        walkerCamGoalYaw = nudgeYaw;
+      }
+    } else {
+      // Wait a tiny beat before shifting angles so brief thin pillar crossings don't whip the camera
+      walkerCamBlockedTimer += dt;
+      if (walkerCamBlockedTimer > 0.16) {
+        const best = findUnobstructedCameraPos(
+          walkerDesiredTarget,
+          walkerCamGoalYaw,
+          followDist,
+          baseFollowHeight
+        );
+        if (best.angleOffsetDelta !== 0) {
+          walkerCamGoalYaw += best.angleOffsetDelta;
+        }
+        walkerCamGoalHeight = THREE.MathUtils.clamp(
+          best.pos.y - (walkerDesiredTarget.y - 1.2 + baseFollowHeight),
+          0,
+          4.2
+        );
+        walkerCamBlockedTimer = 0;
+      }
     }
+
+    // Smoothly interpolate camera yaw and height toward the stable goal (zero flip-flopping!)
+    let yawDiff = walkerCamGoalYaw - walkerCamYaw;
+    while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+    while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+    walkerCamYaw += yawDiff * (1 - Math.exp(-dt * 2.0));
+    walkerCamHeightOffset += (walkerCamGoalHeight - walkerCamHeightOffset) * (1 - Math.exp(-dt * 1.8));
+
+    walkerDesiredCamPos.set(
+      walkerDesiredTarget.x + Math.sin(walkerCamYaw) * followDist,
+      Math.max(1.8, walkerDesiredTarget.y - 1.2 + baseFollowHeight + walkerCamHeightOffset),
+      walkerDesiredTarget.z + Math.cos(walkerCamYaw) * followDist
+    );
+
+    // Steady, gentle exponential damping (no jarring speed spikes when passing obstacles)
+    const posSmooth = 1 - Math.exp(-dt * 2.2);
+    const targetSmooth = 1 - Math.exp(-dt * 3.4);
+    camera.position.lerp(walkerDesiredCamPos, posSmooth);
+    controls.target.lerp(walkerDesiredTarget, targetSmooth);
   }
 }
 
@@ -2805,7 +2891,6 @@ function animate() {
   renderer.render(scene, camera);
 }
 
-resetStaircases();
-resetLights();
+generateRandomScene(false);
 applyAtmosphereState();
 animate();
