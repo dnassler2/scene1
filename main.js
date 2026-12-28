@@ -48,6 +48,11 @@ const exploreCenter = new THREE.Vector3(0, 1.8, 0);
 const exploreDesiredPos = new THREE.Vector3();
 const exploreDesiredTarget = new THREE.Vector3();
 
+// Automatic 30s showcase cycle (Explore <-> Walker until user acts)
+const AUTO_CYCLE_SECONDS = 30;
+let autoCycleEnabled = false;
+let autoCycleTimer = 0;
+
 // ---------------------------------------------------------------------------
 // Renderer, Scene, Camera, Controls
 // ---------------------------------------------------------------------------
@@ -1001,10 +1006,8 @@ function generateRandomScene(recordUndo = true) {
   );
   controls.target.set(0, heroHeight * 0.45, 0);
   controls.update();
-  if (autoExplore) {
-    refreshExploreBounds();
-    exploreAngle = camAngle;
-  }
+  startShowcaseCycle();
+  exploreAngle = camAngle;
 }
 
 function addTower(randomHeight = false) {
@@ -1303,7 +1306,20 @@ function updateUndoUI() {
       : "Nothing to undo (Z)";
 }
 
+function cancelAutoCycle() {
+  autoCycleEnabled = false;
+  autoCycleTimer = 0;
+}
+
+function startShowcaseCycle() {
+  autoCycleEnabled = true;
+  autoCycleTimer = 0;
+  setWalkerActive(false);
+  setAutoExplore(true);
+}
+
 function pushUndoSnapshot(snapshot = captureSnapshot()) {
+  cancelAutoCycle();
   undoStack.push(snapshot);
   if (undoStack.length > MAX_UNDO) {
     undoStack.shift();
@@ -1571,8 +1587,12 @@ function setAutoExplore(enabled) {
   }
 }
 
-ui.autoExplore.addEventListener("click", () => setAutoExplore(!autoExplore));
+ui.autoExplore.addEventListener("click", () => {
+  cancelAutoCycle();
+  setAutoExplore(!autoExplore);
+});
 controls.addEventListener("start", () => {
+  cancelAutoCycle();
   if (autoExplore) setAutoExplore(false);
   if (walkerFollowCamera) walkerFollowCamera = false;
 });
@@ -1757,7 +1777,9 @@ const walkerBlockedCells = new Set();
 const walkerNormalMat = new THREE.Matrix3();
 const walkerHitNormal = new THREE.Vector3();
 const walkerProgressPos = new THREE.Vector3();
+const walkerAnchorPos = new THREE.Vector3();
 let walkerStuckTimer = 0;
+let walkerStuckCount = 0;
 
 function markWalkerNavDirty() {
   walkerNavDirty = true;
@@ -2097,14 +2119,64 @@ function advanceWalkerTarget() {
   walkerTarget.copy(next);
 }
 
+function findOpenRespawnCell() {
+  ensureWalkerNav();
+  const { cells } = walkerNav;
+  // Prefer wide-open cells (wallDist >= 2), then moderately clear (wallDist >= 1), then any walkable cell
+  for (const minClearance of [2, 1, 0]) {
+    const candidates = cells.filter((c) => c.walkable && c.wallDist >= minClearance);
+    if (candidates.length > 0) {
+      return pickRandom(candidates);
+    }
+  }
+  return null;
+}
+
+function respawnWalkerInOpenSpace() {
+  const openCell = findOpenRespawnCell();
+  walkerQueue.length = 0;
+  walkerBlockedCells.clear();
+  walkerPauseTimer = 0;
+  walkerBlockedTimer = 0;
+  walkerStuckTimer = 0;
+  walkerStuckCount = 0;
+
+  if (openCell) {
+    walker.root.position.set(openCell.x, openCell.y, openCell.z);
+  } else {
+    walker.root.position.set(0, 0, 12);
+  }
+
+  walkerProgressPos.copy(walker.root.position);
+  walkerAnchorPos.copy(walker.root.position);
+  markCellAreaVisited(walker.root.position.x, walker.root.position.z);
+  enqueueNextWalkerRoute();
+  advanceWalkerTarget();
+}
+
 function setWalkerActive(enabled) {
-  walkerActive = enabled;
-  walker.root.visible = enabled;
-  ui.toggleWalker.classList.toggle("active", enabled);
-  ui.toggleWalker.textContent = enabled ? "Stop Walk" : "Walker";
+  if (!enabled) {
+    walkerActive = false;
+    walkerFollowCamera = false;
+    walker.root.visible = false;
+    ui.toggleWalker.classList.remove("active");
+    ui.toggleWalker.textContent = "Walker";
+    return;
+  }
 
   if (enabled) {
     if (autoExplore) setAutoExplore(false);
+    // If the walker is already strolling (e.g. from global Explore view), smoothly
+    // re-attach the follow camera instead of teleporting it back to spawn.
+    if (walkerActive) {
+      walkerFollowCamera = true;
+      walkerCamGoalYaw = walkerCamYaw;
+      return;
+    }
+    walkerActive = true;
+    walker.root.visible = true;
+    ui.toggleWalker.classList.add("active");
+    ui.toggleWalker.textContent = "Stop Walk";
     walkerNavDirty = true;
     walkerVisited.clear();
     walkerBlockedCells.clear();
@@ -2125,6 +2197,8 @@ function setWalkerActive(enabled) {
     const groundY = sampleWalkSurface(startX, startZ, 0) ?? 0;
     walker.root.position.set(startX, groundY, startZ);
     walkerProgressPos.copy(walker.root.position);
+    walkerAnchorPos.copy(walker.root.position);
+    walkerStuckCount = 0;
     walkerHeading.yaw = 0;
     walker.root.rotation.y = walkerHeading.yaw;
     walkerCamYaw = Math.PI + walkerCamAngleOffset;
@@ -2141,7 +2215,10 @@ function setWalkerActive(enabled) {
   }
 }
 
-ui.toggleWalker.addEventListener("click", () => setWalkerActive(!walkerActive));
+ui.toggleWalker.addEventListener("click", () => {
+  cancelAutoCycle();
+  setWalkerActive(!walkerActive);
+});
 
 function isStepClearOfWalls(fromPos, yaw, stepDist) {
   const clearRadius = 0.42;
@@ -2228,29 +2305,39 @@ function updateWalker(dt) {
       }
     }
 
-    // Hard watchdog: if the walker hasn't made meaningful progress in 1.8s,
-    // recover to the nearest open walkable cell and start a fresh route.
-    if (pos.distanceTo(walkerProgressPos) > 0.3) {
+    // Progress & anti-trap watchdog: reset stuck counter only once the walker covers real ground.
+    // If trapped or oscillating inside a tight pocket between objects, cleanly respawn in open space.
+    if (pos.distanceTo(walkerAnchorPos) > 2.2) {
+      walkerAnchorPos.copy(pos);
+      walkerProgressPos.copy(pos);
+      walkerStuckTimer = 0;
+      walkerStuckCount = 0;
+    } else if (pos.distanceTo(walkerProgressPos) > 0.45) {
       walkerProgressPos.copy(pos);
       walkerStuckTimer = 0;
     } else {
       walkerStuckTimer += dt;
       if (walkerStuckTimer > 1.8) {
         walkerStuckTimer = 0;
-        const tIdx = worldToNavIdx(walkerTarget.x, walkerTarget.z);
-        if (tIdx >= 0) walkerBlockedCells.add(tIdx);
-        walkerQueue.length = 0;
-        const curIdx = worldToNavIdx(pos.x, pos.z);
-        if (curIdx >= 0 && walkerNav) {
-          const openIdx = findNearestOpenCellIdx(curIdx);
-          if (openIdx >= 0) {
-            const oc = walkerNav.cells[openIdx];
-            pos.set(oc.x, oc.y, oc.z);
+        walkerStuckCount++;
+        if (walkerStuckCount >= 2) {
+          respawnWalkerInOpenSpace();
+        } else {
+          const tIdx = worldToNavIdx(walkerTarget.x, walkerTarget.z);
+          if (tIdx >= 0) walkerBlockedCells.add(tIdx);
+          walkerQueue.length = 0;
+          const curIdx = worldToNavIdx(pos.x, pos.z);
+          if (curIdx >= 0 && walkerNav) {
+            const openIdx = findNearestOpenCellIdx(curIdx);
+            if (openIdx >= 0) {
+              const oc = walkerNav.cells[openIdx];
+              pos.set(oc.x, oc.y, oc.z);
+            }
           }
+          walkerProgressPos.copy(pos);
+          enqueueNextWalkerRoute();
+          advanceWalkerTarget();
         }
-        walkerProgressPos.copy(pos);
-        enqueueNextWalkerRoute();
-        advanceWalkerTarget();
       }
     }
   }
@@ -2629,12 +2716,15 @@ window.addEventListener("keydown", (e) => {
 
   if ((e.key === "z" || e.key === "Z") && !e.altKey) {
     e.preventDefault();
+    cancelAutoCycle();
     undoLast();
   } else if (e.code === "Space") {
     e.preventDefault();
+    cancelAutoCycle();
     setAutoExplore(!autoExplore);
   } else if (e.key === "w" || e.key === "W") {
     e.preventDefault();
+    cancelAutoCycle();
     setWalkerActive(!walkerActive);
   } else if (e.key === "Escape" && selectedStairIds.size > 0) {
     setSingleSelection(null);
@@ -2844,6 +2934,19 @@ function animate() {
   const t = clock.getElapsedTime();
   const dt = Math.min(0.05, t - lastElapsed);
   lastElapsed = t;
+
+  if (autoCycleEnabled) {
+    autoCycleTimer += dt;
+    if (autoCycleTimer >= AUTO_CYCLE_SECONDS) {
+      autoCycleTimer = 0;
+      if (autoExplore) {
+        setWalkerActive(true);
+      } else {
+        // Keep the walker active and walking so it remains visible from the global Explore camera
+        setAutoExplore(true);
+      }
+    }
+  }
 
   if (autoExplore) {
     exploreTime += dt;
