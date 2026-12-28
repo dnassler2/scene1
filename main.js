@@ -1242,6 +1242,9 @@ const ui = {
   fogDensity: document.getElementById("fog-density"),
   fogVal: document.getElementById("fog-val"),
   showGrid: document.getElementById("show-grid"),
+  saveScene: document.getElementById("save-scene"),
+  loadScene: document.getElementById("load-scene"),
+  loadSceneInput: document.getElementById("load-scene-input"),
   resetCamera: document.getElementById("reset-camera"),
   resetScene: document.getElementById("reset-scene"),
   undoBtn: document.getElementById("undo-btn"),
@@ -1747,6 +1750,105 @@ ui.fogDensity.addEventListener("input", (e) => {
 ui.showGrid.addEventListener("change", (e) => {
   state.showGrid = e.target.checked;
   applyAtmosphereState();
+});
+
+function saveSceneToFile() {
+  const payload = {
+    version: 1,
+    savedAt: new Date().toISOString(),
+    ...captureSnapshot(),
+    atmosphere: {
+      ambientIntensity: state.ambientIntensity,
+      starBrightness: state.starBrightness,
+      fogDensity: state.fogDensity,
+      showGrid: state.showGrid,
+      newHeight: state.newHeight,
+      randomSceneCount: state.randomSceneCount,
+    },
+    camera: {
+      position: camera.position.toArray(),
+      target: controls.target.toArray(),
+    },
+  };
+
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  a.href = url;
+  a.download = `scene-${stamp}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function loadSceneFromFile(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const data = JSON.parse(String(reader.result));
+      if (!data || !Array.isArray(data.staircases) || !Array.isArray(data.pointLights)) {
+        alert("That file does not look like a valid saved scene.");
+        return;
+      }
+
+      pushUndoSnapshot();
+      restoreSnapshot({
+        nextStairId: data.nextStairId ?? data.staircases.length + 1,
+        selectedStairId: data.selectedStairId ?? null,
+        selectedStairIds: Array.isArray(data.selectedStairIds) ? data.selectedStairIds : [],
+        staircases: data.staircases,
+        nextLightId: data.nextLightId ?? data.pointLights.length + 1,
+        selectedLightId: data.selectedLightId ?? null,
+        pointLights: data.pointLights,
+      });
+
+      if (data.atmosphere) {
+        if (typeof data.atmosphere.ambientIntensity === "number") {
+          state.ambientIntensity = data.atmosphere.ambientIntensity;
+        }
+        if (typeof data.atmosphere.starBrightness === "number") {
+          state.starBrightness = data.atmosphere.starBrightness;
+        }
+        if (typeof data.atmosphere.fogDensity === "number") {
+          state.fogDensity = data.atmosphere.fogDensity;
+        }
+        if (typeof data.atmosphere.showGrid === "boolean") {
+          state.showGrid = data.atmosphere.showGrid;
+        }
+        if (typeof data.atmosphere.newHeight === "number") {
+          state.newHeight = data.atmosphere.newHeight;
+        }
+        if (typeof data.atmosphere.randomSceneCount === "number") {
+          state.randomSceneCount = data.atmosphere.randomSceneCount;
+        }
+        applyAtmosphereState();
+      }
+
+      if (data.camera && Array.isArray(data.camera.position) && Array.isArray(data.camera.target)) {
+        camera.position.fromArray(data.camera.position);
+        controls.target.fromArray(data.camera.target);
+        controls.update();
+      }
+
+      if (autoExplore) {
+        refreshExploreBounds();
+      }
+    } catch {
+      alert("Could not read that scene file. Make sure it is valid JSON.");
+    } finally {
+      ui.loadSceneInput.value = "";
+    }
+  };
+  reader.readAsText(file);
+}
+
+ui.saveScene.addEventListener("click", saveSceneToFile);
+ui.loadScene.addEventListener("click", () => ui.loadSceneInput.click());
+ui.loadSceneInput.addEventListener("change", (e) => {
+  loadSceneFromFile(e.target.files && e.target.files[0]);
 });
 
 ui.undoBtn.addEventListener("click", undoLast);

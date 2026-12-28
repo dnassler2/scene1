@@ -241,6 +241,12 @@
           </label>
         </section>
 
+        <div class="panel-actions">
+          <button id="save-scene" type="button" title="Download the current scene as a JSON file">Save Scene</button>
+          <button id="load-scene" type="button" title="Load a previously saved scene JSON file">Load Scene</button>
+          <input id="load-scene-input" type="file" accept="application/json,.json" hidden />
+        </div>
+
         <div class="panel-actions panel-actions-3">
           <button id="undo-btn" type="button" disabled title="Undo last change (Z)">Undo</button>
           <button id="reset-camera" type="button">Reset Cam</button>
