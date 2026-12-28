@@ -19,7 +19,7 @@
 
     <div class="hud-title">
       <h1>Scene 1</h1>
-      <p>Click to select &middot; Shift+Click multi-select &middot; Drag selected to move &middot; Z undo</p>
+      <p>Click select &middot; Shift+Click multi &middot; Drag selected &middot; Z undo &middot; Space explore</p>
     </div>
 
     <aside class="control-panel" id="control-panel">
@@ -31,6 +31,20 @@
       </div>
 
       <div class="panel-body" id="panel-body">
+        <div class="btn-grid-2">
+          <button id="random-scene" class="accent-btn" type="button">
+            Random Scene
+          </button>
+          <button id="auto-explore" class="full-btn" type="button" title="Toggle cinematic camera exploration (Space)">
+            Auto Explore
+          </button>
+        </div>
+
+        <label class="control-row compact-row">
+          <span>Random scene objects <output id="random-count-val">12</output></span>
+          <input type="range" id="random-count" min="1" max="30" step="1" value="12" />
+        </label>
+
         <section class="control-group">
           <h2>Add Staircase</h2>
 
@@ -54,6 +68,19 @@
               + Pyramid
             </button>
           </div>
+
+          <div class="btn-grid-2">
+            <button id="add-tower" type="button" title="Add a solid block of the height below topped with a matching pyramid">
+              + Tower
+            </button>
+            <button id="add-random-tower" type="button" title="Add a tower with random height and proportions">
+              + Random Tower
+            </button>
+          </div>
+
+          <button id="add-random-object" class="full-btn" type="button" title="Add a random staircase, block, or pyramid without clearing the scene">
+            + Random Object
+          </button>
 
           <label class="control-row compact-row">
             <span>New block height (Y) <output id="new-height-val">2.8</output></span>

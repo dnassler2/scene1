@@ -14,6 +14,7 @@ const DEFAULTS = {
   starBrightness: 1.0,
   fogDensity: 0.014,
   newHeight: 2.8,
+  randomSceneCount: 12,
   showGrid: false,
   cameraPos: new THREE.Vector3(11.5, 6.8, 13.5),
   cameraTarget: new THREE.Vector3(0, 1.8, -0.5),
@@ -37,6 +38,15 @@ let selectedLightId = null;
 const MAX_UNDO = 50;
 const undoStack = [];
 let pendingDragSnapshot = null;
+
+// Auto-explore camera state
+let autoExplore = false;
+let exploreTime = 0;
+let exploreAngle = 0;
+let exploreBaseRadius = 16;
+const exploreCenter = new THREE.Vector3(0, 1.8, 0);
+const exploreDesiredPos = new THREE.Vector3();
+const exploreDesiredTarget = new THREE.Vector3();
 
 // ---------------------------------------------------------------------------
 // Renderer, Scene, Camera, Controls
@@ -771,7 +781,7 @@ function deleteSelectedStair() {
   refreshStairUI();
 }
 
-function resetStaircases() {
+function clearAllObjects() {
   while (staircases.length > 0) {
     const s = staircases.pop();
     if (s.mesh) {
@@ -780,6 +790,361 @@ function resetStaircases() {
     }
   }
   nextStairId = 1;
+  setSingleSelection(null);
+}
+
+function clearAllLights() {
+  while (pointLights.length > 0) {
+    const l = pointLights.pop();
+    lightsRoot.remove(l.rig);
+    l.bulbMat.dispose();
+    l.haloMat.dispose();
+    l.ringMat.dispose();
+    l.pointLight.dispose();
+  }
+  nextLightId = 1;
+  selectedLightId = null;
+}
+
+function randRange(min, max) {
+  return min + Math.random() * (max - min);
+}
+
+function randInt(min, max) {
+  return Math.floor(randRange(min, max + 1));
+}
+
+function pickRandom(arr) {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function generateRandomScene() {
+  pushUndoSnapshot();
+  clearAllObjects();
+  clearAllLights();
+
+  const targetCount = Math.max(1, Math.round(state.randomSceneCount));
+
+  const LIGHT_PALETTES = [
+    ["#fff1d6", "#7cb7ff", "#ffb978"],
+    ["#ffd6b0", "#a6c8ff", "#d4b8ff"],
+    ["#ffe8c2", "#7ee0d2", "#ffc29e"],
+    ["#fff6e5", "#9db4ff", "#ffcf99"],
+  ];
+  const palette = pickRandom(LIGHT_PALETTES);
+
+  // 1. Central monolith block (crowned with a pyramid if target count allows)
+  const heroWidth = Number(randRange(2.0, 3.4).toFixed(1));
+  const heroDepth = heroWidth;
+  const heroHeight = Number(randRange(2.6, 5.2).toFixed(1));
+  const hero = addStaircase({
+    type: "block",
+    x: 0,
+    z: Number((heroDepth / 2).toFixed(2)),
+    baseY: 0,
+    height: heroHeight,
+    rotDeg: 0,
+    width: heroWidth,
+    landing: heroDepth,
+  });
+
+  if (staircases.length < targetCount && Math.random() < 0.78) {
+    addStaircase({
+      type: "pyramid",
+      x: hero.x,
+      z: hero.z,
+      baseY: heroHeight,
+      height: Number((heroWidth * randRange(0.75, 1.45)).toFixed(2)),
+      rotDeg: 0,
+      width: heroWidth,
+      landing: heroDepth,
+    });
+  }
+
+  // 2. Branching staircase chains rising from ground around the plaza
+  const chainCount = Math.min(3, Math.max(1, Math.floor(targetCount / 3)));
+  const startAngles = [0, 90, 180, 270].sort(() => Math.random() - 0.5).slice(0, chainCount);
+
+  for (const angle of startAngles) {
+    if (staircases.length >= targetCount) break;
+    const rad = THREE.MathUtils.degToRad(angle);
+    const dist = heroWidth / 2 + randRange(2.8, 5.2);
+    const startX = Number((-Math.sin(rad) * dist + randRange(-1.0, 1.0)).toFixed(2));
+    const startZ = Number((Math.cos(rad) * dist + randRange(-1.0, 1.0)).toFixed(2));
+
+    let current = addStaircase({
+      type: "stair",
+      x: startX,
+      z: startZ,
+      baseY: 0,
+      rotDeg: angle,
+      steps: randInt(5, 10),
+      width: DEFAULT_STAIR_WIDTH,
+      landing: DEFAULT_STAIR_LANDING,
+      solidBase: true,
+    });
+
+    const segments = randInt(1, 2);
+    for (let seg = 0; seg < segments && staircases.length < targetCount; seg++) {
+      setSingleSelection(current.id);
+      addFromTopOfSelected(pickRandom(["straight", "left", "right"]));
+      current = getSelectedStair();
+      if (!current) break;
+      current.steps = randInt(4, 9);
+      rebuildStairMesh(current);
+    }
+
+    if (current && staircases.length < targetCount && Math.random() < 0.65) {
+      setSingleSelection(current.id);
+      addPyramid();
+    }
+  }
+
+  // 3. Fill any remaining count with accent plinth blocks, pyramids, and stairs
+  let safety = 0;
+  while (staircases.length < targetCount && safety < 100) {
+    safety++;
+    const remaining = targetCount - staircases.length;
+    const theta = randRange(0, Math.PI * 2);
+    const radius = randRange(4.8, 12.5);
+    const roll = Math.random();
+
+    if (roll < 0.58) {
+      const w = Number(randRange(1.0, 2.3).toFixed(1));
+      const d = Number((w * randRange(0.8, 1.2)).toFixed(1));
+      const h = Number(randRange(1.2, 5.0).toFixed(1));
+      const block = addStaircase({
+        type: "block",
+        x: Number((Math.cos(theta) * radius).toFixed(2)),
+        z: Number((Math.sin(theta) * radius).toFixed(2)),
+        baseY: 0,
+        height: h,
+        rotDeg: pickRandom([0, 90, 180, 270]),
+        width: w,
+        landing: d,
+      });
+
+      if (remaining >= 2 && Math.random() < 0.72) {
+        setSingleSelection(block.id);
+        addPyramid();
+        const pyr = getSelectedStair();
+        if (pyr) {
+          pyr.height = Number((w * randRange(0.9, 1.8)).toFixed(2));
+          rebuildStairMesh(pyr);
+        }
+      }
+    } else if (roll < 0.85) {
+      addStaircase({
+        type: "stair",
+        x: Number((Math.cos(theta) * radius).toFixed(2)),
+        z: Number((Math.sin(theta) * radius).toFixed(2)),
+        baseY: 0,
+        rotDeg: pickRandom([0, 90, 180, 270]),
+        steps: randInt(4, 10),
+        width: DEFAULT_STAIR_WIDTH,
+        landing: DEFAULT_STAIR_LANDING,
+        solidBase: true,
+      });
+    } else {
+      const size = Number(randRange(1.1, 2.5).toFixed(1));
+      addStaircase({
+        type: "pyramid",
+        x: Number((Math.cos(theta) * radius).toFixed(2)),
+        z: Number((Math.sin(theta) * radius).toFixed(2)),
+        baseY: 0,
+        height: Number((size * randRange(0.9, 1.65)).toFixed(2)),
+        rotDeg: pickRandom([0, 90, 180, 270]),
+        width: size,
+        landing: size,
+      });
+    }
+  }
+
+  // 4. Dramatic multi-light setup
+  const lightCount = randInt(2, 3);
+  for (let i = 0; i < lightCount; i++) {
+    const theta = (i / lightCount) * Math.PI * 2 + randRange(0.2, 0.8);
+    const r = i === 0 ? randRange(1.5, 3.2) : randRange(5.5, 9.0);
+    const lx = Number((Math.cos(theta) * r).toFixed(1));
+    const lz = Number((Math.sin(theta) * r).toFixed(1));
+    const ly = Number((i === 0 ? heroHeight + randRange(2.4, 4.5) : randRange(4.0, 8.8)).toFixed(1));
+    addPointLight({
+      x: lx,
+      y: ly,
+      z: lz,
+      color: palette[i % palette.length],
+      intensity: i === 0 ? randInt(75, 115) : randInt(45, 85),
+      distance: 58,
+      hover: true,
+      castShadows: i < 2,
+    });
+  }
+
+  // Clear selection so the generated composition renders cleanly without highlight tint
+  setSingleSelection(null);
+  updateSelectionVisuals();
+  refreshStairUI();
+  selectedLightId = null;
+  updateLightSelectionVisuals();
+  refreshLightUI();
+
+  // Slightly pull camera back for a dramatic framing of the generated scene
+  const camAngle = randRange(0.55, 0.95);
+  camera.position.set(
+    Math.sin(camAngle) * 18,
+    randRange(8.5, 11.5),
+    Math.cos(camAngle) * 18
+  );
+  controls.target.set(0, heroHeight * 0.45, 0);
+  controls.update();
+  if (autoExplore) {
+    refreshExploreBounds();
+    exploreAngle = camAngle;
+  }
+}
+
+function addTower(randomHeight = false) {
+  pushUndoSnapshot();
+
+  const theta = randRange(0, Math.PI * 2);
+  const radius = staircases.length === 0 ? 0 : randRange(3.2, 11.5);
+  const x = staircases.length === 0 ? 0 : Number((Math.cos(theta) * radius).toFixed(2));
+  const z = staircases.length === 0 ? 0.75 : Number((Math.sin(theta) * radius).toFixed(2));
+
+  const width = randomHeight ? Number(randRange(1.1, 2.4).toFixed(1)) : DEFAULT_STAIR_WIDTH;
+  const depth = width;
+  const blockHeight = randomHeight
+    ? Number(randRange(1.6, 8.5).toFixed(1))
+    : Number(state.newHeight.toFixed(1));
+  const pyramidHeight = Number((width * (randomHeight ? randRange(0.9, 1.8) : 1.15)).toFixed(2));
+  const rotDeg = randomHeight ? pickRandom([0, 90, 180, 270]) : 0;
+
+  const block = addStaircase({
+    type: "block",
+    x,
+    z,
+    baseY: 0,
+    height: blockHeight,
+    rotDeg,
+    width,
+    landing: depth,
+  });
+
+  const pyramid = addStaircase({
+    type: "pyramid",
+    x,
+    z,
+    baseY: blockHeight,
+    height: pyramidHeight,
+    rotDeg,
+    width,
+    landing: depth,
+  });
+
+  // Multi-select both the block and its pyramid so the user can drag the tower together immediately
+  selectedStairIds.clear();
+  selectedStairIds.add(block.id);
+  selectedStairIds.add(pyramid.id);
+  selectedStairId = block.id;
+  updateSelectionVisuals();
+  refreshStairUI();
+
+  if (autoExplore) {
+    refreshExploreBounds();
+  }
+}
+
+function addRandomObject() {
+  pushUndoSnapshot();
+
+  const roll = Math.random();
+  const candidates = staircases.filter((s) => s.type !== "pyramid");
+
+  // 35%: attach a staircase or pyramid onto an existing block/staircase if available
+  if (candidates.length > 0 && roll < 0.35) {
+    const parent = pickRandom(candidates);
+    setSingleSelection(parent.id);
+    if (Math.random() < 0.45) {
+      addPyramid();
+      const pyr = getSelectedStair();
+      if (pyr) {
+        pyr.height = Number((Math.max(pyr.width, pyr.landing) * randRange(0.75, 1.6)).toFixed(2));
+        rebuildStairMesh(pyr);
+      }
+    } else {
+      const turn = pickRandom(["straight", "left", "right"]);
+      addFromTopOfSelected(turn);
+      const st = getSelectedStair();
+      if (st) {
+        st.steps = randInt(4, 11);
+        rebuildStairMesh(st);
+      }
+    }
+  } else if (roll < 0.65) {
+    // Grounded solid block (often topped with a pyramid)
+    const theta = randRange(0, Math.PI * 2);
+    const radius = randRange(3.2, 12.5);
+    const w = Number(randRange(1.0, 2.6).toFixed(1));
+    const d = Number((w * randRange(0.75, 1.25)).toFixed(1));
+    const h = Number(randRange(1.2, 5.2).toFixed(1));
+    const block = addStaircase({
+      type: "block",
+      x: Number((Math.cos(theta) * radius).toFixed(2)),
+      z: Number((Math.sin(theta) * radius).toFixed(2)),
+      baseY: 0,
+      height: h,
+      rotDeg: pickRandom([0, 90, 180, 270]),
+      width: w,
+      landing: d,
+    });
+    if (Math.random() < 0.55) {
+      setSingleSelection(block.id);
+      addPyramid();
+      const pyr = getSelectedStair();
+      if (pyr) {
+        pyr.height = Number((w * randRange(0.8, 1.65)).toFixed(2));
+        rebuildStairMesh(pyr);
+      }
+    }
+  } else if (roll < 0.88) {
+    // Free-standing staircase starting from the ground
+    const theta = randRange(0, Math.PI * 2);
+    const radius = randRange(3.0, 11.5);
+    addStaircase({
+      type: "stair",
+      x: Number((Math.cos(theta) * radius).toFixed(2)),
+      z: Number((Math.sin(theta) * radius).toFixed(2)),
+      baseY: 0,
+      rotDeg: pickRandom([0, 90, 180, 270]),
+      steps: randInt(5, 12),
+      width: DEFAULT_STAIR_WIDTH,
+      landing: DEFAULT_STAIR_LANDING,
+      solidBase: true,
+    });
+  } else {
+    // Standalone ground pyramid
+    const theta = randRange(0, Math.PI * 2);
+    const radius = randRange(3.5, 12.0);
+    const size = Number(randRange(1.1, 2.6).toFixed(1));
+    addStaircase({
+      type: "pyramid",
+      x: Number((Math.cos(theta) * radius).toFixed(2)),
+      z: Number((Math.sin(theta) * radius).toFixed(2)),
+      baseY: 0,
+      height: Number((size * randRange(0.9, 1.6)).toFixed(2)),
+      rotDeg: pickRandom([0, 90, 180, 270]),
+      width: size,
+      landing: size,
+    });
+  }
+
+  if (autoExplore) {
+    refreshExploreBounds();
+  }
+}
+
+function resetStaircases() {
+  clearAllObjects();
   // Center the initial 10-step staircase (depth 10*0.42 + 0.8 = 5.0) around Z=0
   addStaircase({
     type: "stair",
@@ -809,11 +1174,18 @@ scene.add(gridHelper);
 const ui = {
   panel: document.getElementById("control-panel"),
   togglePanel: document.getElementById("toggle-panel"),
+  randomScene: document.getElementById("random-scene"),
+  randomCount: document.getElementById("random-count"),
+  randomCountVal: document.getElementById("random-count-val"),
+  autoExplore: document.getElementById("auto-explore"),
   addTopStraight: document.getElementById("add-top-straight"),
   addTopLeft: document.getElementById("add-top-left"),
   addTopRight: document.getElementById("add-top-right"),
   addSolidBlock: document.getElementById("add-solid-block"),
   addPyramid: document.getElementById("add-pyramid"),
+  addTower: document.getElementById("add-tower"),
+  addRandomTower: document.getElementById("add-random-tower"),
+  addRandomObject: document.getElementById("add-random-object"),
   newHeight: document.getElementById("new-height"),
   newHeightVal: document.getElementById("new-height-val"),
   stairCount: document.getElementById("stair-count"),
@@ -1126,6 +1498,8 @@ function refreshLightUI() {
 function syncAtmosphereOutputs() {
   ui.newHeight.value = state.newHeight;
   ui.newHeightVal.textContent = state.newHeight.toFixed(1);
+  ui.randomCount.value = state.randomSceneCount;
+  ui.randomCountVal.textContent = String(state.randomSceneCount);
   ui.ambientIntensity.value = state.ambientIntensity;
   ui.ambientVal.textContent = state.ambientIntensity.toFixed(2);
   ui.starBrightness.value = state.starBrightness;
@@ -1146,6 +1520,51 @@ function applyAtmosphereState() {
 ui.togglePanel.addEventListener("click", () => {
   const collapsed = ui.panel.classList.toggle("collapsed");
   ui.togglePanel.innerHTML = collapsed ? "+" : "&minus;";
+});
+
+ui.randomScene.addEventListener("click", generateRandomScene);
+ui.randomCount.addEventListener("input", (e) => {
+  state.randomSceneCount = Number(e.target.value);
+  ui.randomCountVal.textContent = String(state.randomSceneCount);
+});
+
+function refreshExploreBounds() {
+  if (staircases.length === 0) {
+    exploreCenter.set(0, 1.5, 0);
+    exploreBaseRadius = 14;
+    return;
+  }
+  const box = new THREE.Box3().setFromObject(staircasesRoot);
+  if (box.isEmpty()) {
+    exploreCenter.set(0, 1.5, 0);
+    exploreBaseRadius = 14;
+    return;
+  }
+  const size = new THREE.Vector3();
+  box.getCenter(exploreCenter);
+  box.getSize(size);
+  exploreCenter.y = Math.max(1.2, exploreCenter.y * 0.85);
+  const maxSpan = Math.max(size.x, size.z, size.y * 1.4, 8);
+  exploreBaseRadius = THREE.MathUtils.clamp(maxSpan * 1.12, 11, 28);
+}
+
+function setAutoExplore(enabled) {
+  autoExplore = enabled;
+  ui.autoExplore.classList.toggle("active", enabled);
+  ui.autoExplore.textContent = enabled ? "Stop Explore" : "Auto Explore";
+  if (enabled) {
+    refreshExploreBounds();
+    // Seed angle from current camera position so motion starts smoothly with no jump
+    const dx = camera.position.x - exploreCenter.x;
+    const dz = camera.position.z - exploreCenter.z;
+    exploreAngle = Math.atan2(dx, dz);
+    exploreTime = 0;
+  }
+}
+
+ui.autoExplore.addEventListener("click", () => setAutoExplore(!autoExplore));
+controls.addEventListener("start", () => {
+  if (autoExplore) setAutoExplore(false);
 });
 
 // Add staircase / solid block buttons
@@ -1169,6 +1588,9 @@ ui.addPyramid.addEventListener("click", () => {
   pushUndoSnapshot();
   addPyramid();
 });
+ui.addTower.addEventListener("click", () => addTower(false));
+ui.addRandomTower.addEventListener("click", () => addTower(true));
+ui.addRandomObject.addEventListener("click", addRandomObject);
 ui.newHeight.addEventListener("input", (e) => {
   state.newHeight = Number(e.target.value);
   ui.newHeightVal.textContent = state.newHeight.toFixed(1);
@@ -1336,6 +1758,9 @@ window.addEventListener("keydown", (e) => {
   if ((e.key === "z" || e.key === "Z") && !e.altKey) {
     e.preventDefault();
     undoLast();
+  } else if (e.code === "Space") {
+    e.preventDefault();
+    setAutoExplore(!autoExplore);
   } else if (e.key === "Escape" && selectedStairIds.size > 0) {
     setSingleSelection(null);
     updateSelectionVisuals();
@@ -1536,10 +1961,38 @@ window.addEventListener("resize", () => {
 });
 
 const clock = new THREE.Clock();
+let lastElapsed = 0;
 
 function animate() {
   requestAnimationFrame(animate);
   const t = clock.getElapsedTime();
+  const dt = Math.min(0.05, t - lastElapsed);
+  lastElapsed = t;
+
+  if (autoExplore) {
+    exploreTime += dt;
+    exploreAngle += dt * 0.16;
+
+    // Gentle undulating radius, height, and look target for a cinematic drift
+    const radius = exploreBaseRadius * (0.9 + Math.sin(exploreTime * 0.27) * 0.22);
+    const height =
+      exploreCenter.y + 4.2 + Math.sin(exploreTime * 0.21 + 0.6) * 2.8 + Math.cos(exploreTime * 0.13) * 1.1;
+
+    exploreDesiredPos.set(
+      exploreCenter.x + Math.sin(exploreAngle) * radius,
+      Math.max(1.8, height),
+      exploreCenter.z + Math.cos(exploreAngle) * radius
+    );
+    exploreDesiredTarget.set(
+      exploreCenter.x + Math.sin(exploreTime * 0.19) * 1.6,
+      exploreCenter.y + Math.sin(exploreTime * 0.23) * 0.6,
+      exploreCenter.z + Math.cos(exploreTime * 0.17) * 1.6
+    );
+
+    const smooth = 1 - Math.exp(-dt * 2.2);
+    camera.position.lerp(exploreDesiredPos, smooth);
+    controls.target.lerp(exploreDesiredTarget, smooth);
+  }
 
   for (const item of pointLights) {
     const bobOffset = item.hover ? Math.sin(t * 1.15 + item.phase) * 0.28 : 0;
