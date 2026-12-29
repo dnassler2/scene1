@@ -2393,10 +2393,41 @@ function createWalker() {
 
 const walker = createWalker();
 
+function getHoleSurfaceYAt(x, z) {
+  for (const s of staircases) {
+    if (!isHoleType(s.type)) continue;
+    const dx = x - s.x;
+    const dz = z - s.z;
+    const rad = THREE.MathUtils.degToRad(-s.rotDeg);
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const lx = dx * cos + dz * sin;
+    const lz = -dx * sin + dz * cos;
+    const hw = s.width / 2;
+    if (lx >= -hw && lx <= hw && lz >= -s.landing && lz <= 0) {
+      if (s.type === "block-hole") {
+        return -s.height;
+      }
+      // Pyramid hole: linear slope from 0 at rim down to -s.height at center apex
+      const tx = Math.abs(lx) / hw;
+      const tz = Math.abs(lz + s.landing / 2) / (s.landing / 2);
+      const t = Math.min(1, Math.max(tx, tz));
+      return -s.height * (1 - t);
+    }
+  }
+  return null;
+}
+
 function sampleWalkSurface(x, z, currentY) {
+  // Check if directly over an illuminated hole so the walker falls down into it
+  const holeY = currentY <= 0.65 ? getHoleSurfaceYAt(x, z) : null;
+  if (holeY !== null) {
+    return holeY;
+  }
+
   walkerRayOrigin.set(x, currentY + 0.85, z);
   walkerDownRay.set(walkerRayOrigin, walkerDownDir);
-  walkerDownRay.far = currentY + 6.0;
+  walkerDownRay.far = currentY + 12.0;
 
   const targets = [floorMesh, ...staircasesRoot.children];
   const hits = walkerDownRay.intersectObjects(targets, false);
@@ -3008,8 +3039,15 @@ function isStepClearOfWalls(fromPos, yaw, stepDist) {
   walkerWallRay.set(walkerRayOrigin, walkerWallDir);
   walkerWallRay.near = 0.05;
   walkerWallRay.far = stepDist + clearRadius;
-  if (walkerWallRay.intersectObjects(staircasesRoot.children, false).length > 0) {
-    return { ok: false, surfaceY: null };
+  const wallHits = walkerWallRay.intersectObjects(staircasesRoot.children, false);
+  if (wallHits.length > 0) {
+    // Allow climbing slopes inside pyramid holes; block vertical walls
+    const hit = wallHits[0];
+    const hitObj = hit.object;
+    const hitItem = hitObj && hitObj.userData ? staircases.find((s) => s.id === hitObj.userData.stairId) : null;
+    if (!hitItem || hitItem.type !== "pyramid-hole") {
+      return { ok: false, surfaceY: null };
+    }
   }
 
   // Foot-level surface check: allow stepping up stairs (<= 0.56m), block sheer walls
@@ -3064,7 +3102,13 @@ function updateWalker(dt) {
           pos.x += moveX * stepDist;
           pos.z += moveZ * stepDist;
           if (walkerGrounded) {
-            pos.y += (result.surfaceY - pos.y) * Math.min(1, dt * 14);
+            if (pos.y - result.surfaceY > 0.45) {
+              // Step off a ledge or into a hole: let gravity pull the walker straight down!
+              walkerGrounded = false;
+              walkerVelY = Math.max(walkerVelY, 0);
+            } else {
+              pos.y += (result.surfaceY - pos.y) * Math.min(1, dt * 14);
+            }
           }
           markCellAreaVisited(pos.x, pos.z);
           speed = moveSpeed * (driveInput < 0 ? -1 : 1);
