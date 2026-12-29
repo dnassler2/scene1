@@ -2224,10 +2224,7 @@ function setWalkerFirstPerson(enabled) {
       setWalkerActive(true);
     }
     walkerFirstPerson = true;
-    walkerManualMode = true;
     walkerFollowCamera = false;
-    walkerQueue.length = 0;
-    walkerPauseTimer = 0;
     walkerPitch = -0.04;
     controls.enabled = false;
     walker.bodyPivot.visible = false;
@@ -2993,6 +2990,10 @@ window.addEventListener("keydown", (e) => {
   if (walkerFirstPerson && (keyLower === "w" || keyLower === "s" || keyLower === "a" || keyLower === "d" || keyLower === "q" || keyLower === "e")) {
     e.preventDefault();
     cancelAutoCycle();
+    // Seamlessly take over manual control as soon as the user presses a movement key
+    walkerManualMode = true;
+    walkerQueue.length = 0;
+    walkerPauseTimer = 0;
     if (keyLower === "w") walkerKeys.up = true;
     else if (keyLower === "s") walkerKeys.down = true;
     else if (keyLower === "a" || keyLower === "q") walkerKeys.strafeLeft = true;
