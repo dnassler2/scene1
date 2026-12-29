@@ -680,6 +680,29 @@ function createPyramidGeometry(width, height, depth) {
   return geo;
 }
 
+function getBlockCutoutRect(block) {
+  if (block.type !== "block" || !block.hasCutout) return null;
+  if (block.height < 1.8 || block.width < 1.2) return null;
+
+  const rand = createSeededRand((block.windowSeed ?? block.id * 97) + 333);
+  const hw = block.width / 2;
+  // Choose either a tall portal/tunnel near the lower half or a centered floating cutout
+  const isPortal = rand() < 0.45 && block.height >= 2.2;
+  const cw = Math.max(0.45, Math.min(block.width - 0.55, block.width * (0.42 + rand() * 0.18)));
+  const maxCh = isPortal ? block.height * 0.62 : block.height - 0.85;
+  const ch = Math.max(0.55, Math.min(maxCh, block.height * (0.32 + rand() * 0.22)));
+  const y0 = isPortal
+    ? Math.max(0.28, (block.height - ch) * 0.22)
+    : (block.height - ch) * (0.42 + rand() * 0.18);
+
+  return {
+    x0: -cw / 2,
+    x1: cw / 2,
+    y0: Math.max(0.2, y0),
+    y1: Math.min(block.height - 0.35, y0 + ch),
+  };
+}
+
 function buildStairGeometry(stair) {
   if (stair.type === "block-hole") {
     return createBlockHoleGeometry(stair.width, stair.height, stair.landing);
@@ -688,6 +711,34 @@ function buildStairGeometry(stair) {
     return createPyramidHoleGeometry(stair.width, stair.height, stair.landing);
   }
   if (stair.type === "block") {
+    const cutout = getBlockCutoutRect(stair);
+    if (cutout) {
+      const hw = stair.width / 2;
+      const shape = new THREE.Shape();
+      shape.moveTo(-hw, 0);
+      shape.lineTo(hw, 0);
+      shape.lineTo(hw, stair.height);
+      shape.lineTo(-hw, stair.height);
+      shape.closePath();
+
+      const holePath = new THREE.Path();
+      holePath.moveTo(cutout.x0, cutout.y0);
+      holePath.lineTo(cutout.x1, cutout.y0);
+      holePath.lineTo(cutout.x1, cutout.y1);
+      holePath.lineTo(cutout.x0, cutout.y1);
+      holePath.closePath();
+      shape.holes.push(holePath);
+
+      const geo = new THREE.ExtrudeGeometry(shape, {
+        depth: stair.landing,
+        bevelEnabled: false,
+      });
+      // Extrude runs along +Z; shift to z in [-landing, 0] with front-bottom-center at (0, 0, 0)
+      geo.translate(0, 0, -stair.landing);
+      geo.computeVertexNormals();
+      return geo;
+    }
+
     const geo = new THREE.BoxGeometry(stair.width, stair.height, stair.landing);
     // Keep front-bottom-center at local (0, 0, 0), extending toward -Z
     geo.translate(0, stair.height / 2, -stair.landing / 2);
@@ -817,8 +868,11 @@ function getBlockWindowSlots(block) {
     { span: d, rotY: -Math.PI / 2, place: (u, y) => [-w / 2 - eps, y, -d / 2 + u] }, // Left (-X)
   ];
 
+  const cutout = getBlockCutoutRect(block);
   const allSlots = [];
-  for (const face of faces) {
+  for (let fi = 0; fi < faces.length; fi++) {
+    const face = faces[fi];
+    const isFrontOrBack = fi === 0 || fi === 1;
     const usableW = face.span - padX * 2;
     if (usableW < winW) continue;
     const cols = Math.max(1, Math.floor(usableW / 0.48) + 1);
@@ -828,6 +882,17 @@ function getBlockWindowSlots(block) {
         : padBottom + (r / (rows - 1)) * usableH;
       for (let c = 0; c < cols; c++) {
         const u = cols === 1 ? 0 : -usableW / 2 + (c / (cols - 1)) * usableW;
+        // Skip window slots that fall inside a front/back pass-through cutout
+        if (
+          isFrontOrBack &&
+          cutout &&
+          u + 0.14 > cutout.x0 &&
+          u - 0.14 < cutout.x1 &&
+          y + 0.18 > cutout.y0 &&
+          y - 0.18 < cutout.y1
+        ) {
+          continue;
+        }
         allSlots.push({ face, u, y });
       }
     }
@@ -1009,6 +1074,9 @@ function addStaircase(options = {}) {
     solidBase: options.solidBase ?? true,
     windowSeed: options.windowSeed ?? Math.floor(Math.random() * 1000000) + 1,
     windowCount: options.windowCount ?? null,
+    hasCutout:
+      options.hasCutout ??
+      (type === "block" && (options.height ?? state.newHeight) >= 1.8 && Math.random() < 0.35),
     maxWindows: 0,
     mesh: null,
   };
@@ -1726,6 +1794,8 @@ const ui = {
   blockWindowsRow: document.getElementById("block-windows-row"),
   blockWindows: document.getElementById("block-windows"),
   blockWindowsVal: document.getElementById("block-windows-val"),
+  blockCutoutRow: document.getElementById("block-cutout-row"),
+  blockCutout: document.getElementById("block-cutout"),
   stairBaseY: document.getElementById("stair-base-y"),
   stairBaseYVal: document.getElementById("stair-base-y-val"),
   stairX: document.getElementById("stair-x"),
@@ -1801,6 +1871,7 @@ function captureSnapshot() {
       solidBase: s.solidBase,
       windowSeed: s.windowSeed,
       windowCount: s.windowCount,
+      hasCutout: s.hasCutout,
     })),
     nextLightId,
     selectedLightId,
@@ -1982,6 +2053,7 @@ function refreshStairUI() {
   ui.baseYRow.classList.toggle("hidden", isBlock || isHole);
   ui.blockHeightRow.classList.toggle("hidden", !isShape);
   ui.blockWindowsRow.classList.toggle("hidden", !isBlock);
+  ui.blockCutoutRow.classList.toggle("hidden", !isBlock);
   ui.stepsRow.classList.toggle("hidden", isShape);
   ui.solidBaseRow.classList.toggle("hidden", isShape);
   ui.heightLabel.firstChild.textContent = isHole
@@ -1998,6 +2070,7 @@ function refreshStairUI() {
     ui.blockWindows.disabled = maxW === 0;
     ui.blockWindows.value = String(curW);
     ui.blockWindowsVal.textContent = `${curW}/${maxW}`;
+    ui.blockCutout.checked = !!sel.hasCutout;
   }
 
   ui.selBaseInfo.textContent = sel.baseY.toFixed(2);
@@ -3374,6 +3447,10 @@ ui.blockHeight.addEventListener("input", (e) => {
 });
 ui.blockWindows.addEventListener("input", (e) => {
   updateSelected((s) => (s.windowCount = Number(e.target.value)));
+});
+ui.blockCutout.addEventListener("change", (e) => {
+  pushUndoSnapshot();
+  updateSelected((s) => (s.hasCutout = e.target.checked));
 });
 ui.stairX.addEventListener("input", (e) => {
   const sel = getSelectedStair();
