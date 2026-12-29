@@ -309,6 +309,29 @@ body {
   color: #d6fff0;
 }
 
+#toggle-fpv {
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #e6ecf5;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+#toggle-fpv:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+#toggle-fpv.active {
+  background: rgba(204, 170, 255, 0.22);
+  border-color: rgba(204, 170, 255, 0.68);
+  color: #eee0ff;
+}
+
 .danger-btn {
   width: 100%;
   margin-top: 2px;

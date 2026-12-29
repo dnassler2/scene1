@@ -19,7 +19,7 @@
 
     <div class="hud-title">
       <h1>Scene 1</h1>
-      <p>↑/↓ forward/back &middot; ←/→ turn walker &middot; W auto-walk &middot; Space explore</p>
+      <p id="hud-hint">↑/↓ move &middot; ←/→ turn &middot; F 1st-person &middot; W walker &middot; O explore</p>
     </div>
 
     <aside class="control-panel" id="control-panel">
@@ -35,13 +35,17 @@
           <button id="random-scene" class="accent-btn" type="button">
             Random
           </button>
-          <button id="auto-explore" class="full-btn" type="button" title="Toggle cinematic camera exploration (Space)">
+          <button id="auto-explore" class="full-btn" type="button" title="Toggle cinematic camera exploration (O)">
             Explore
           </button>
           <button id="toggle-walker" class="full-btn" type="button" title="Toggle a walker figure that strolls & climbs stairs with camera follow (W)">
             Walker
           </button>
         </div>
+
+        <button id="toggle-fpv" class="full-btn" type="button" title="Toggle first-person view from the walker (F)">
+          1st Person View (F)
+        </button>
 
         <label class="control-row compact-row">
           <span>Random scene objects <output id="random-count-val">60</output></span>

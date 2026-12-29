@@ -1186,6 +1186,8 @@ const ui = {
   randomCountVal: document.getElementById("random-count-val"),
   autoExplore: document.getElementById("auto-explore"),
   toggleWalker: document.getElementById("toggle-walker"),
+  toggleFpv: document.getElementById("toggle-fpv"),
+  hudHint: document.getElementById("hud-hint"),
   addTopStraight: document.getElementById("add-top-straight"),
   addTopLeft: document.getElementById("add-top-left"),
   addTopRight: document.getElementById("add-top-right"),
@@ -1577,6 +1579,7 @@ function setAutoExplore(enabled) {
   ui.autoExplore.classList.toggle("active", enabled);
   ui.autoExplore.textContent = enabled ? "Stop" : "Explore";
   if (enabled) {
+    if (walkerFirstPerson) setWalkerFirstPerson(false);
     if (walkerFollowCamera) walkerFollowCamera = false;
     refreshExploreBounds();
     // Seed angle from current camera position so motion starts smoothly with no jump
@@ -1615,7 +1618,27 @@ let walkerCamBlockedTimer = 0;
 let walkerCamGoalYaw = 0;
 let walkerCamGoalHeight = 0;
 let walkerManualMode = false;
-const walkerKeys = { up: false, down: false, left: false, right: false };
+let walkerFirstPerson = false;
+let walkerPitch = -0.04;
+let walkerVelY = 0;
+let walkerGrounded = true;
+const WALKER_JUMP_VELOCITY = 6.2;
+const WALKER_GRAVITY = 15.5;
+const WALKER_BOOST_ACCEL = 22.0;
+const WALKER_MAX_RISE_SPEED = 9.5;
+let walkerSpaceHeld = false;
+let fpvLookDragging = false;
+let fpvLastMouseX = 0;
+let fpvLastMouseY = 0;
+const walkerKeys = {
+  up: false,
+  down: false,
+  left: false,
+  right: false,
+  strafeLeft: false,
+  strafeRight: false,
+  run: false,
+};
 const walkerManualForward = new THREE.Vector3();
 const walkerManualRight = new THREE.Vector3();
 const walkerManualMove = new THREE.Vector3();
@@ -2190,12 +2213,70 @@ function respawnWalkerInOpenSpace() {
   advanceWalkerTarget();
 }
 
+function setWalkerFirstPerson(enabled) {
+  if (enabled) {
+    cancelAutoCycle();
+    if (autoExplore) setAutoExplore(false);
+    if (!walkerActive) {
+      setWalkerActive(true);
+    }
+    walkerFirstPerson = true;
+    walkerManualMode = true;
+    walkerFollowCamera = false;
+    walkerQueue.length = 0;
+    walkerPauseTimer = 0;
+    walkerPitch = -0.04;
+    controls.enabled = false;
+    walker.bodyPivot.visible = false;
+    walker.dirPointer.visible = false;
+    ui.toggleFpv.classList.add("active");
+    ui.toggleFpv.textContent = "Exit 1st Person (F)";
+    if (ui.hudHint) {
+      ui.hudHint.textContent =
+        "W/S or ↑/↓ move · A/D strafe · ←/→ turn · Space jump · Shift run · Drag look · F exit";
+    }
+  } else {
+    if (!walkerFirstPerson) return;
+    walkerFirstPerson = false;
+    fpvLookDragging = false;
+    controls.enabled = true;
+    walker.bodyPivot.visible = true;
+    ui.toggleFpv.classList.remove("active");
+    ui.toggleFpv.textContent = "1st Person View (F)";
+    if (ui.hudHint) {
+      ui.hudHint.textContent =
+        "↑/↓ move · ←/→ turn · F 1st-person · W walker · O explore";
+    }
+    if (walkerActive) {
+      walkerFollowCamera = true;
+      // Place camera cleanly behind the walker on exit so it's not stuck at eye position
+      const backYaw = walkerHeading.yaw + Math.PI;
+      const p = walker.root.position;
+      camera.position.set(p.x + Math.sin(backYaw) * 6.8, p.y + 3.8, p.z + Math.cos(backYaw) * 6.8);
+      controls.target.set(p.x, p.y + 1.2, p.z);
+      walkerCamYaw = backYaw;
+      walkerCamGoalYaw = backYaw;
+      controls.update();
+    }
+  }
+}
+
+ui.toggleFpv.addEventListener("click", () => setWalkerFirstPerson(!walkerFirstPerson));
+
 function setWalkerActive(enabled) {
   if (!enabled) {
+    if (walkerFirstPerson) setWalkerFirstPerson(false);
     walkerActive = false;
     walkerFollowCamera = false;
     walkerManualMode = false;
-    walkerKeys.up = walkerKeys.down = walkerKeys.left = walkerKeys.right = false;
+    walkerKeys.up = false;
+    walkerKeys.down = false;
+    walkerKeys.left = false;
+    walkerKeys.right = false;
+    walkerKeys.strafeLeft = false;
+    walkerKeys.strafeRight = false;
+    walkerKeys.run = false;
+    walkerSpaceHeld = false;
     walker.root.visible = false;
     ui.toggleWalker.classList.remove("active");
     ui.toggleWalker.textContent = "Walker";
@@ -2236,6 +2317,8 @@ function setWalkerActive(enabled) {
     }
     const groundY = sampleWalkSurface(startX, startZ, 0) ?? 0;
     walker.root.position.set(startX, groundY, startZ);
+    walkerVelY = 0;
+    walkerGrounded = true;
     walkerProgressPos.copy(walker.root.position);
     walkerAnchorPos.copy(walker.root.position);
     walkerStuckCount = 0;
@@ -2293,27 +2376,82 @@ function updateWalker(dt) {
   let speed = 0;
 
   if (walkerManualMode) {
-    // Heading-based steering: Left/Right turn in place, Up/Down move straight forward/backward
+    // DOOM-style controls:
+    // Left/Right turn in place · Up/Down (or W/S) forward/back · A/D (or Q/E) strafe · Shift run
     const turnInput = (walkerKeys.left ? 1 : 0) - (walkerKeys.right ? 1 : 0);
     const driveInput = (walkerKeys.up ? 1 : 0) - (walkerKeys.down ? 1 : 0);
+    const strafeInput = (walkerKeys.strafeRight ? 1 : 0) - (walkerKeys.strafeLeft ? 1 : 0);
 
     if (turnInput !== 0) {
-      const turnSpeed = 2.1; // radians/sec for smooth, precise aiming
+      const turnSpeed = walkerKeys.run ? 2.8 : 2.1; // radians/sec
       walkerHeading.yaw += turnInput * turnSpeed * dt;
     }
 
-    if (driveInput !== 0) {
-      const moveSpeed = driveInput > 0 ? 2.85 : 2.15;
-      const stepDist = moveSpeed * dt;
-      const moveYaw = driveInput > 0 ? walkerHeading.yaw : walkerHeading.yaw + Math.PI;
-      const result = isStepClearOfWalls(pos, moveYaw, stepDist);
-      if (result.ok) {
-        pos.x += Math.sin(moveYaw) * stepDist;
-        pos.z += Math.cos(moveYaw) * stepDist;
-        pos.y += (result.surfaceY - pos.y) * Math.min(1, dt * 14);
-        markCellAreaVisited(pos.x, pos.z);
-        speed = driveInput * moveSpeed;
+    if (driveInput !== 0 || strafeInput !== 0) {
+      const fwdX = Math.sin(walkerHeading.yaw);
+      const fwdZ = Math.cos(walkerHeading.yaw);
+      // Right vector relative to forward (fwdX, 0, fwdZ) crossed with up (0, 1, 0)
+      const rightX = -fwdZ;
+      const rightZ = fwdX;
+
+      let moveX = fwdX * driveInput + rightX * strafeInput;
+      let moveZ = fwdZ * driveInput + rightZ * strafeInput;
+      const len = Math.hypot(moveX, moveZ);
+      if (len > 1e-6) {
+        moveX /= len;
+        moveZ /= len;
+
+        const baseSpeed = driveInput < 0 && strafeInput === 0 ? 2.25 : 2.95;
+        const moveSpeed = walkerKeys.run ? baseSpeed * 1.65 : baseSpeed;
+        const stepDist = moveSpeed * dt;
+        const moveYaw = Math.atan2(moveX, moveZ);
+        const result = isStepClearOfWalls(pos, moveYaw, stepDist);
+        if (result.ok) {
+          pos.x += moveX * stepDist;
+          pos.z += moveZ * stepDist;
+          if (walkerGrounded) {
+            pos.y += (result.surfaceY - pos.y) * Math.min(1, dt * 14);
+          }
+          markCellAreaVisited(pos.x, pos.z);
+          speed = moveSpeed * (driveInput < 0 ? -1 : 1);
+        } else {
+          // Wall-sliding (classic DOOM feel): try moving along X or Z independently
+          const resX = Math.abs(moveX) > 0.1 ? isStepClearOfWalls(pos, moveX > 0 ? Math.PI / 2 : -Math.PI / 2, stepDist * Math.abs(moveX)) : { ok: false };
+          const resZ = Math.abs(moveZ) > 0.1 ? isStepClearOfWalls(pos, moveZ > 0 ? 0 : Math.PI, stepDist * Math.abs(moveZ)) : { ok: false };
+          if (resX.ok) {
+            pos.x += moveX * stepDist;
+            if (walkerGrounded) pos.y += (resX.surfaceY - pos.y) * Math.min(1, dt * 14);
+            markCellAreaVisited(pos.x, pos.z);
+            speed = moveSpeed * Math.abs(moveX);
+          } else if (resZ.ok) {
+            pos.z += moveZ * stepDist;
+            if (walkerGrounded) pos.y += (resZ.surfaceY - pos.y) * Math.min(1, dt * 14);
+            markCellAreaVisited(pos.x, pos.z);
+            speed = moveSpeed * Math.abs(moveZ);
+          }
+        }
       }
+    }
+
+    // Vertical jump, double/multi-jump, hold-to-boost & gravity physics
+    const groundBelowY = sampleWalkSurface(pos.x, pos.z, pos.y) ?? 0;
+    if (!walkerGrounded || pos.y > groundBelowY + 0.08) {
+      walkerGrounded = false;
+      if (walkerSpaceHeld) {
+        // Holding Space counters gravity and boosts smoothly upward
+        walkerVelY = Math.min(WALKER_MAX_RISE_SPEED, walkerVelY + (WALKER_BOOST_ACCEL - WALKER_GRAVITY) * dt);
+      } else {
+        walkerVelY -= WALKER_GRAVITY * dt;
+      }
+      pos.y += walkerVelY * dt;
+      if (walkerVelY <= 0 && pos.y <= groundBelowY) {
+        pos.y = groundBelowY;
+        walkerVelY = 0;
+        walkerGrounded = true;
+      }
+    } else {
+      walkerVelY = 0;
+      walkerGrounded = true;
     }
 
     walkerProgressPos.copy(pos);
@@ -2411,7 +2549,8 @@ function updateWalker(dt) {
   }
 
   walker.root.rotation.y = walkerHeading.yaw;
-  walker.dirPointer.visible = walkerManualMode;
+  walker.bodyPivot.visible = walkerActive && !walkerFirstPerson;
+  walker.dirPointer.visible = walkerManualMode && !walkerFirstPerson;
 
   // Animate abstract triangular dipyramid: gentle hover bob, slow spin, and forward lean
   const moving = Math.abs(speed) > 0.1;
@@ -2420,6 +2559,21 @@ function updateWalker(dt) {
   walker.bodyPivot.rotation.y += dt * (moving ? 0.9 : 0.45);
   const desiredTilt = speed > 0.1 ? 0.2 : speed < -0.1 ? -0.15 : 0;
   walker.bodyPivot.rotation.x += (desiredTilt - walker.bodyPivot.rotation.x) * Math.min(1, dt * 5);
+
+  // First-person camera directly from the walker's perspective (with smooth pitch & bob)
+  if (walkerFirstPerson) {
+    const bob = moving ? Math.sin(walkerWalkPhase * 2.2) * 0.045 : Math.sin(walkerWalkPhase * 1.1) * 0.015;
+    const eyeY = pos.y + 1.38 + bob;
+    const cosPitch = Math.cos(walkerPitch);
+    const fwdX = Math.sin(walkerHeading.yaw) * cosPitch;
+    const fwdY = Math.sin(walkerPitch);
+    const fwdZ = Math.cos(walkerHeading.yaw) * cosPitch;
+
+    camera.position.set(pos.x, eyeY, pos.z);
+    controls.target.set(pos.x + fwdX * 8, eyeY + fwdY * 8, pos.z + fwdZ * 8);
+    camera.lookAt(controls.target);
+    return;
+  }
 
   // Smooth cinema-gimbal follow camera focused on the walker with calm occlusion avoidance
   if (walkerFollowCamera) {
@@ -2787,6 +2941,44 @@ window.addEventListener("keydown", (e) => {
   const tag = e.target && e.target.tagName;
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
 
+  if (e.code === "Space") {
+    e.preventDefault();
+    if (!walkerActive) {
+      cancelAutoCycle();
+      setWalkerActive(true);
+    }
+    if (walkerActive) {
+      cancelAutoCycle();
+      walkerManualMode = true;
+      walkerQueue.length = 0;
+      walkerPauseTimer = 0;
+      // Only trigger a fresh jump impulse on initial press (not key repeat),
+      // while holding Space continuously boosts upward smoothly.
+      if (!walkerSpaceHeld) {
+        walkerVelY = Math.max(walkerVelY + 2.8, WALKER_JUMP_VELOCITY);
+        walkerGrounded = false;
+      }
+      walkerSpaceHeld = true;
+    }
+    return;
+  }
+
+  if (e.key === "Shift") {
+    walkerKeys.run = true;
+    return;
+  }
+
+  const keyLower = e.key.toLowerCase();
+  if (walkerFirstPerson && (keyLower === "w" || keyLower === "s" || keyLower === "a" || keyLower === "d" || keyLower === "q" || keyLower === "e")) {
+    e.preventDefault();
+    cancelAutoCycle();
+    if (keyLower === "w") walkerKeys.up = true;
+    else if (keyLower === "s") walkerKeys.down = true;
+    else if (keyLower === "a" || keyLower === "q") walkerKeys.strafeLeft = true;
+    else if (keyLower === "d" || keyLower === "e") walkerKeys.strafeRight = true;
+    return;
+  }
+
   const arrowKeyMap = {
     ArrowUp: "up",
     ArrowDown: "down",
@@ -2796,7 +2988,12 @@ window.addEventListener("keydown", (e) => {
   if (arrowKeyMap[e.key]) {
     e.preventDefault();
     cancelAutoCycle();
-    walkerKeys[arrowKeyMap[e.key]] = true;
+    if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      // Classic DOOM Alt + Left/Right strafe
+      walkerKeys[e.key === "ArrowLeft" ? "strafeLeft" : "strafeRight"] = true;
+    } else {
+      walkerKeys[arrowKeyMap[e.key]] = true;
+    }
     if (!walkerActive) {
       setWalkerActive(true);
     }
@@ -2810,26 +3007,44 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     cancelAutoCycle();
     undoLast();
-  } else if (e.code === "Space") {
+  } else if (keyLower === "o") {
     e.preventDefault();
     cancelAutoCycle();
     setAutoExplore(!autoExplore);
-  } else if (e.key === "w" || e.key === "W") {
+  } else if (keyLower === "w") {
     e.preventDefault();
     cancelAutoCycle();
     setWalkerActive(!walkerActive);
-  } else if (e.key === "Escape" && selectedStairIds.size > 0) {
-    setSingleSelection(null);
-    updateSelectionVisuals();
-    refreshStairUI();
+  } else if (keyLower === "f") {
+    e.preventDefault();
+    setWalkerFirstPerson(!walkerFirstPerson);
+  } else if (e.key === "Escape") {
+    if (walkerFirstPerson) {
+      setWalkerFirstPerson(false);
+    } else if (selectedStairIds.size > 0) {
+      setSingleSelection(null);
+      updateSelectionVisuals();
+      refreshStairUI();
+    }
   }
 });
 
 window.addEventListener("keyup", (e) => {
-  if (e.key === "ArrowUp") walkerKeys.up = false;
+  const keyLower = e.key.toLowerCase();
+  if (e.code === "Space") walkerSpaceHeld = false;
+  else if (e.key === "Shift") walkerKeys.run = false;
+  else if (e.key === "ArrowUp") walkerKeys.up = false;
   else if (e.key === "ArrowDown") walkerKeys.down = false;
-  else if (e.key === "ArrowLeft") walkerKeys.left = false;
-  else if (e.key === "ArrowRight") walkerKeys.right = false;
+  else if (e.key === "ArrowLeft") {
+    walkerKeys.left = false;
+    walkerKeys.strafeLeft = false;
+  } else if (e.key === "ArrowRight") {
+    walkerKeys.right = false;
+    walkerKeys.strafeRight = false;
+  } else if (keyLower === "w") walkerKeys.up = false;
+  else if (keyLower === "s") walkerKeys.down = false;
+  else if (keyLower === "a" || keyLower === "q") walkerKeys.strafeLeft = false;
+  else if (keyLower === "d" || keyLower === "e") walkerKeys.strafeRight = false;
 });
 
 ui.resetCamera.addEventListener("click", () => {
@@ -2870,6 +3085,13 @@ function updatePointerNDC(e) {
 }
 
 renderer.domElement.addEventListener("pointerdown", (e) => {
+  if (walkerFirstPerson) {
+    fpvLookDragging = true;
+    fpvLastMouseX = e.clientX;
+    fpvLastMouseY = e.clientY;
+    renderer.domElement.style.cursor = "grabbing";
+    return;
+  }
   pointerDownPos = { x: e.clientX, y: e.clientY };
   didDragItem = false;
   if (e.button !== 0) return;
@@ -2913,6 +3135,19 @@ renderer.domElement.addEventListener("pointerdown", (e) => {
 });
 
 renderer.domElement.addEventListener("pointermove", (e) => {
+  if (walkerFirstPerson) {
+    if (fpvLookDragging) {
+      const dx = e.clientX - fpvLastMouseX;
+      const dy = e.clientY - fpvLastMouseY;
+      fpvLastMouseX = e.clientX;
+      fpvLastMouseY = e.clientY;
+      walkerHeading.yaw -= dx * 0.0055;
+      walkerPitch = THREE.MathUtils.clamp(walkerPitch - dy * 0.0045, -1.05, 1.05);
+    } else {
+      renderer.domElement.style.cursor = "grab";
+    }
+    return;
+  }
   updatePointerNDC(e);
   raycaster.setFromCamera(pointer, camera);
 
@@ -2963,6 +3198,10 @@ renderer.domElement.addEventListener("pointermove", (e) => {
 });
 
 function endDrag() {
+  if (fpvLookDragging) {
+    fpvLookDragging = false;
+    renderer.domElement.style.cursor = "grab";
+  }
   pendingDragSnapshot = null;
   if (draggingItem) {
     draggingItem = null;
@@ -3089,7 +3328,7 @@ function animate() {
   );
   starfield.material.size = 0.65 + state.starBrightness * 0.15;
 
-  controls.update();
+  if (!walkerFirstPerson) controls.update();
   renderer.render(scene, camera);
 }
 
