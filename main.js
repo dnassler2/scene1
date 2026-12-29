@@ -1365,16 +1365,23 @@ function generateRandomScene(recordUndo = true) {
         landing: size,
       });
     } else {
-      // Dramatic recessed floor holes (inverted pyramid or rectangular block shaft)
+      // Dramatic recessed floor holes (inverted pyramid or rectangular block shaft),
+      // placed cleanly outside all existing object footprints.
       const size = Number(randRange(1.4, 2.8).toFixed(1));
       const holeType = Math.random() < 0.5 ? "pyramid-hole" : "block-hole";
+      const spot = findNonOverlappingHoleSpot(
+        size,
+        size,
+        Number((Math.cos(theta) * radius).toFixed(2)),
+        Number((Math.sin(theta) * radius).toFixed(2))
+      );
       addStaircase({
         type: holeType,
-        x: Number((Math.cos(theta) * radius).toFixed(2)),
-        z: Number((Math.sin(theta) * radius).toFixed(2)),
+        x: spot.x,
+        z: spot.z,
         baseY: 0,
         height: Number(randRange(2.0, 5.0).toFixed(1)),
-        rotDeg: pickRandom([0, 90, 180, 270]),
+        rotDeg: 0,
         width: size,
         landing: size,
       });
@@ -1423,9 +1430,86 @@ function generateRandomScene(recordUndo = true) {
   exploreAngle = camAngle;
 }
 
+function getItemFootprintBox(item, pad = 0) {
+  const depth = getStairTotalDepth(item);
+  const hw = item.width / 2;
+  const rad = THREE.MathUtils.degToRad(item.rotDeg);
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const corners = [
+    [-hw, 0],
+    [hw, 0],
+    [hw, -depth],
+    [-hw, -depth],
+  ];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const [lx, lz] of corners) {
+    const wx = item.x + lx * cos + lz * sin;
+    const wz = item.z - lx * sin + lz * cos;
+    if (wx < minX) minX = wx;
+    if (wx > maxX) maxX = wx;
+    if (wz < minZ) minZ = wz;
+    if (wz > maxZ) maxZ = wz;
+  }
+  return {
+    minX: minX - pad,
+    maxX: maxX + pad,
+    minZ: minZ - pad,
+    maxZ: maxZ + pad,
+  };
+}
+
+function boxesOverlapXZ(a, b) {
+  return a.minX < b.maxX && a.maxX > b.minX && a.minZ < b.maxZ && a.maxZ > b.minZ;
+}
+
+function overlapsAnyObject(candidateBox) {
+  for (const s of staircases) {
+    if (boxesOverlapXZ(candidateBox, getItemFootprintBox(s, 0.35))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findNonOverlappingHoleSpot(width, length, defaultX = 0, defaultZ = 4.5) {
+  const testBox = (x, z) => ({
+    minX: x - width / 2 - 0.35,
+    maxX: x + width / 2 + 0.35,
+    minZ: z - length - 0.35,
+    maxZ: z + 0.35,
+  });
+
+  if (!overlapsAnyObject(testBox(defaultX, defaultZ))) {
+    return { x: defaultX, z: defaultZ };
+  }
+
+  // Spiral outward to guarantee a clean non-overlapping opening in the concrete floor
+  for (let r = 2.8; r <= 26; r += 1.6) {
+    const steps = Math.max(12, Math.round(r * 4));
+    for (let i = 0; i < steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      const x = Number((Math.cos(a) * r).toFixed(2));
+      const z = Number((Math.sin(a) * r).toFixed(2));
+      if (!overlapsAnyObject(testBox(x, z))) {
+        return { x, z };
+      }
+    }
+  }
+  return { x: defaultX, z: defaultZ };
+}
+
 function addHole(type = "block-hole") {
-  const spot = findOpenGroundSpot(type === "block-hole" ? -4.2 : 4.2, 4.5);
   const size = Number(DEFAULT_STAIR_WIDTH.toFixed(1));
+  const spot = findNonOverlappingHoleSpot(
+    size,
+    size,
+    type === "block-hole" ? -4.2 : 4.2,
+    4.5
+  );
   addStaircase({
     type,
     x: spot.x,
