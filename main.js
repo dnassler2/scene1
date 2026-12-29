@@ -57,7 +57,7 @@ let autoCycleTimer = 0;
 // Renderer, Scene, Camera, Controls
 // ---------------------------------------------------------------------------
 const canvas = document.getElementById("scene-canvas");
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
@@ -209,11 +209,17 @@ function buildFloor() {
     bumpScale: 0.03,
     roughness: 0.9,
     metalness: 0.04,
+    // Skip pixels marked by hole stencil masks so inverted pits & shafts cut right through the floor
+    stencilWrite: true,
+    stencilRef: 1,
+    stencilFunc: THREE.NotEqualStencilFunc,
+    stencilZPass: THREE.KeepStencilOp,
   });
 
   const floor = new THREE.Mesh(floorGeo, floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = true;
+  floor.renderOrder = 1;
   floor.name = "concrete-floor";
   scene.add(floor);
   return floor;
@@ -477,16 +483,161 @@ const staircasesRoot = new THREE.Group();
 staircasesRoot.name = "staircases-root";
 scene.add(staircasesRoot);
 
+const holeMaskMat = new THREE.MeshBasicMaterial({
+  colorWrite: false,
+  depthWrite: false,
+  stencilWrite: true,
+  stencilRef: 1,
+  stencilFunc: THREE.AlwaysStencilFunc,
+  stencilZPass: THREE.ReplaceStencilOp,
+});
+
+const HOLE_GLOW_PALETTE = ["#ffb454", "#5ed4ff", "#ffe07a", "#b896ff", "#7ef2d4", "#ff7e6b"];
+
+const holeWallMat = new THREE.MeshStandardMaterial({
+  color: "#6a7282",
+  roughness: 0.85,
+  metalness: 0.08,
+  side: THREE.DoubleSide,
+  flatShading: true,
+});
+
+const holeRimMat = new THREE.LineBasicMaterial({
+  color: "#808aa0",
+  transparent: true,
+  opacity: 0.45,
+});
+
+function isHoleType(type) {
+  return type === "block-hole" || type === "pyramid-hole";
+}
+
 function getStairTopY(stair) {
+  if (isHoleType(stair.type)) return 0;
   return stair.type === "block" || stair.type === "pyramid"
     ? stair.baseY + stair.height
     : stair.baseY + stair.steps * STEP_HEIGHT;
 }
 
 function getStairTotalDepth(stair) {
-  return stair.type === "block" || stair.type === "pyramid"
+  return stair.type === "block" || stair.type === "pyramid" || isHoleType(stair.type)
     ? stair.landing
     : stair.steps * STEP_DEPTH + stair.landing;
+}
+
+function createBlockHoleGeometry(width, holeDepth, length) {
+  const hw = width / 2;
+  const d = -Math.max(0.5, holeDepth);
+  // Rim at y = 0, shaft descending to y = d, local origin at front-center (0, 0, 0)
+  const flt = [-hw, 0, 0];
+  const frt = [hw, 0, 0];
+  const brt = [hw, 0, -length];
+  const blt = [-hw, 0, -length];
+  const flb = [-hw, d, 0];
+  const frb = [hw, d, 0];
+  const brb = [hw, d, -length];
+  const blb = [-hw, d, -length];
+
+  const positions = new Float32Array([
+    // Front wall
+    ...flt, ...flb, ...frb,  ...flt, ...frb, ...frt,
+    // Right wall
+    ...frt, ...frb, ...brb,  ...frt, ...brb, ...brt,
+    // Back wall
+    ...brt, ...brb, ...blb,  ...brt, ...blb, ...blt,
+    // Left wall
+    ...blt, ...blb, ...flb,  ...blt, ...flb, ...flt,
+    // Bottom floor of pit
+    ...flb, ...blb, ...brb,  ...flb, ...brb, ...frb,
+  ]);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createPyramidHoleGeometry(width, holeDepth, length) {
+  const hw = width / 2;
+  const d = -Math.max(0.5, holeDepth);
+  const fl = [-hw, 0, 0];
+  const fr = [hw, 0, 0];
+  const br = [hw, 0, -length];
+  const bl = [-hw, 0, -length];
+  const apex = [0, d, -length / 2];
+
+  const positions = new Float32Array([
+    // Four inward-sloping triangular faces converging down to apex
+    ...fl, ...apex, ...fr,
+    ...fr, ...apex, ...br,
+    ...br, ...apex, ...bl,
+    ...bl, ...apex, ...fl,
+  ]);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildHoleExtras(hole) {
+  const group = new THREE.Group();
+  group.name = `hole-extras-${hole.id}`;
+
+  const rand = createSeededRand((hole.windowSeed ?? hole.id * 71) + 409);
+  const glowHex = HOLE_GLOW_PALETTE[Math.floor(rand() * HOLE_GLOW_PALETTE.length)];
+
+  // Stencil mask plane right on the floor opening so floor pixels are skipped here
+  const maskGeo = new THREE.PlaneGeometry(hole.width, hole.landing);
+  maskGeo.rotateX(-Math.PI / 2);
+  maskGeo.translate(0, 0.004, -hole.landing / 2);
+  const maskMesh = new THREE.Mesh(maskGeo, holeMaskMat);
+  maskMesh.renderOrder = 0;
+  maskMesh.userData.stairId = hole.id;
+  group.add(maskMesh);
+
+  // Subtle glowing rim outline matching the inner hole illumination
+  const rimPts = new Float32Array([
+    -hole.width / 2, 0.01, 0,
+     hole.width / 2, 0.01, 0,
+     hole.width / 2, 0.01, -hole.landing,
+    -hole.width / 2, 0.01, -hole.landing,
+  ]);
+  const rimGeo = new THREE.BufferGeometry();
+  rimGeo.setAttribute("position", new THREE.BufferAttribute(rimPts, 3));
+  const rimMat = new THREE.LineBasicMaterial({
+    color: glowHex,
+    transparent: true,
+    opacity: 0.72,
+  });
+  const rimLoop = new THREE.LineLoop(rimGeo, rimMat);
+  rimLoop.renderOrder = 2;
+  group.add(rimLoop);
+
+  // Inner point light illuminating the pit walls and spilling glow out onto the concrete rim
+  const lightY = -Math.max(0.35, Math.min(hole.height * 0.62, 2.0));
+  const innerLight = new THREE.PointLight(glowHex, 22, Math.max(6.5, Math.max(hole.width, hole.landing) * 3.8), 1.8);
+  innerLight.position.set(0, lightY, -hole.landing / 2);
+  innerLight.castShadow = false;
+  group.add(innerLight);
+
+  // Luminous soft core at the bottom/apex of the hole
+  const coreHaloMat = new THREE.SpriteMaterial({
+    map: sharedGlowTexture,
+    color: glowHex,
+    transparent: true,
+    opacity: 0.78,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const coreHalo = new THREE.Sprite(coreHaloMat);
+  coreHalo.position.set(0, -Math.max(0.25, hole.height - 0.15), -hole.landing / 2);
+  const coreScale = Math.min(hole.width, hole.landing) * 1.15;
+  coreHalo.scale.set(coreScale, coreScale, 1);
+  coreHalo.renderOrder = 2;
+  group.add(coreHalo);
+
+  return group;
 }
 
 function createPyramidGeometry(width, height, depth) {
@@ -530,6 +681,12 @@ function createPyramidGeometry(width, height, depth) {
 }
 
 function buildStairGeometry(stair) {
+  if (stair.type === "block-hole") {
+    return createBlockHoleGeometry(stair.width, stair.height, stair.landing);
+  }
+  if (stair.type === "pyramid-hole") {
+    return createPyramidHoleGeometry(stair.width, stair.height, stair.landing);
+  }
   if (stair.type === "block") {
     const geo = new THREE.BoxGeometry(stair.width, stair.height, stair.landing);
     // Keep front-bottom-center at local (0, 0, 0), extending toward -Z
@@ -580,6 +737,52 @@ function buildStairGeometry(stair) {
 const sharedWindowMat = new THREE.MeshBasicMaterial({
   color: "#ffe07a",
 });
+
+const sharedBeaconGeo = new THREE.SphereGeometry(0.085, 12, 10);
+const sharedBeaconMat = new THREE.MeshBasicMaterial({
+  color: "#ff3b30",
+});
+const beaconItems = [];
+
+function buildTopBeacon(item) {
+  const rand = createSeededRand((item.windowSeed ?? item.id * 131) + 777);
+  const isPyramid = item.type === "pyramid";
+  const isTallBlock = item.type === "block" && item.height >= 3.2;
+  if (!isPyramid && !isTallBlock) return null;
+
+  // ~45% of pyramids and ~30% of tall blocks get a red rooftop/apex beacon
+  const chance = isPyramid ? 0.45 : 0.3;
+  if (rand() > chance) return null;
+
+  const group = new THREE.Group();
+  group.name = `beacon-${item.id}`;
+  group.position.set(0, item.height + 0.08, -item.landing / 2);
+
+  const bulb = new THREE.Mesh(sharedBeaconGeo, sharedBeaconMat);
+  group.add(bulb);
+
+  const haloMat = new THREE.SpriteMaterial({
+    map: sharedGlowTexture,
+    color: "#ff2e22",
+    transparent: true,
+    opacity: 0.78,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const halo = new THREE.Sprite(haloMat);
+  halo.scale.set(0.95, 0.95, 1);
+  group.add(halo);
+
+  beaconItems.push({
+    group,
+    halo,
+    haloMat,
+    phase: rand() * Math.PI * 2,
+    speed: 1.4 + rand() * 1.4,
+  });
+
+  return group;
+}
 
 function createSeededRand(seed) {
   let s = (seed >>> 0) || 1;
@@ -685,12 +888,21 @@ function buildBlockWindows(block) {
 function rebuildStairMesh(stair) {
   if (stair.mesh) {
     stair.mesh.geometry.dispose();
-    // Remove previous window children cleanly before rebuilding
+    // Remove previous window and beacon children cleanly before rebuilding
     for (let i = stair.mesh.children.length - 1; i >= 0; i--) {
       const child = stair.mesh.children[i];
-      if (child.name && child.name.startsWith("windows-")) {
+      if (child.name && (child.name.startsWith("windows-") || child.name.startsWith("beacon-") || child.name.startsWith("hole-extras-"))) {
+        if (child.name.startsWith("beacon-")) {
+          const bIdx = beaconItems.findIndex((b) => b.group === child);
+          if (bIdx !== -1) {
+            beaconItems[bIdx].haloMat.dispose();
+            beaconItems.splice(bIdx, 1);
+          }
+        }
         child.traverse((node) => {
-          if (node.isMesh && node.geometry) node.geometry.dispose();
+          if (node.isMesh && node.geometry && node.geometry !== sharedBeaconGeo) {
+            node.geometry.dispose();
+          }
         });
         stair.mesh.remove(child);
       }
@@ -703,13 +915,26 @@ function rebuildStairMesh(stair) {
     staircasesRoot.add(stair.mesh);
   }
 
+  const hole = isHoleType(stair.type);
   stair.mesh.geometry = buildStairGeometry(stair);
-  stair.mesh.position.set(stair.x, stair.baseY, stair.z);
+  stair.mesh.position.set(stair.x, hole ? 0 : stair.baseY, stair.z);
   stair.mesh.rotation.y = THREE.MathUtils.degToRad(stair.rotDeg);
+  stair.mesh.renderOrder = hole ? 2 : 0;
+  stair.mesh.castShadow = !hole;
+  stair.mesh.receiveShadow = true;
   stair.mesh.name = `staircase-${stair.id}`;
+
+  if (hole) {
+    stair.mesh.add(buildHoleExtras(stair));
+  }
 
   if (stair.type === "block") {
     stair.mesh.add(buildBlockWindows(stair));
+  }
+
+  const beacon = buildTopBeacon(stair);
+  if (beacon) {
+    stair.mesh.add(beacon);
   }
 
   if (typeof walkerNavDirty !== "undefined") walkerNavDirty = true;
@@ -746,8 +971,9 @@ function getSelectedItems() {
 function updateSelectionVisuals() {
   for (const stair of staircases) {
     if (!stair.mesh) continue;
+    const baseMat = isHoleType(stair.type) ? holeWallMat : stairMaterialBase;
     stair.mesh.material =
-      selectedStairIds.has(stair.id) ? stairMaterialSelected : stairMaterialBase;
+      selectedStairIds.has(stair.id) ? stairMaterialSelected : baseMat;
   }
 }
 
@@ -759,7 +985,15 @@ function addStaircase(options = {}) {
   const id = nextStairId++;
   const type = options.type || "stair";
   const defaultName =
-    type === "block" ? `Block ${id}` : type === "pyramid" ? `Pyramid ${id}` : `Stair ${id}`;
+    type === "block"
+      ? `Block ${id}`
+      : type === "pyramid"
+      ? `Pyramid ${id}`
+      : type === "block-hole"
+      ? `Block Hole ${id}`
+      : type === "pyramid-hole"
+      ? `Pyramid Hole ${id}`
+      : `Stair ${id}`;
   const stair = {
     id,
     type,
@@ -771,7 +1005,7 @@ function addStaircase(options = {}) {
     rotDeg: ((options.rotDeg ?? 0) % 360 + 360) % 360,
     steps: options.steps ?? 10,
     width: options.width ?? DEFAULT_STAIR_WIDTH,
-    landing: options.landing ?? (type === "block" || type === "pyramid" ? 1.5 : DEFAULT_STAIR_LANDING),
+    landing: options.landing ?? (type === "block" || type === "pyramid" || isHoleType(type) ? 1.5 : DEFAULT_STAIR_LANDING),
     solidBase: options.solidBase ?? true,
     windowSeed: options.windowSeed ?? Math.floor(Math.random() * 1000000) + 1,
     windowCount: options.windowCount ?? null,
@@ -957,6 +1191,9 @@ function clearAllObjects() {
     }
   }
   nextStairId = 1;
+  while (beaconItems.length > 0) {
+    beaconItems.pop().haloMat.dispose();
+  }
   setSingleSelection(null);
   if (typeof walkerHasSpawned !== "undefined") walkerHasSpawned = false;
 }
@@ -1103,7 +1340,7 @@ function generateRandomScene(recordUndo = true) {
           rebuildStairMesh(pyr);
         }
       }
-    } else if (roll < 0.85) {
+    } else if (roll < 0.78) {
       addStaircase({
         type: "stair",
         x: Number((Math.cos(theta) * radius).toFixed(2)),
@@ -1115,7 +1352,7 @@ function generateRandomScene(recordUndo = true) {
         landing: DEFAULT_STAIR_LANDING,
         solidBase: true,
       });
-    } else {
+    } else if (roll < 0.9) {
       const size = Number(randRange(1.1, 2.5).toFixed(1));
       addStaircase({
         type: "pyramid",
@@ -1123,6 +1360,20 @@ function generateRandomScene(recordUndo = true) {
         z: Number((Math.sin(theta) * radius).toFixed(2)),
         baseY: 0,
         height: Number((size * randRange(0.9, 1.65)).toFixed(2)),
+        rotDeg: pickRandom([0, 90, 180, 270]),
+        width: size,
+        landing: size,
+      });
+    } else {
+      // Dramatic recessed floor holes (inverted pyramid or rectangular block shaft)
+      const size = Number(randRange(1.4, 2.8).toFixed(1));
+      const holeType = Math.random() < 0.5 ? "pyramid-hole" : "block-hole";
+      addStaircase({
+        type: holeType,
+        x: Number((Math.cos(theta) * radius).toFixed(2)),
+        z: Number((Math.sin(theta) * radius).toFixed(2)),
+        baseY: 0,
+        height: Number(randRange(2.0, 5.0).toFixed(1)),
         rotDeg: pickRandom([0, 90, 180, 270]),
         width: size,
         landing: size,
@@ -1170,6 +1421,21 @@ function generateRandomScene(recordUndo = true) {
   controls.update();
   startShowcaseCycle();
   exploreAngle = camAngle;
+}
+
+function addHole(type = "block-hole") {
+  const spot = findOpenGroundSpot(type === "block-hole" ? -4.2 : 4.2, 4.5);
+  const size = Number(DEFAULT_STAIR_WIDTH.toFixed(1));
+  addStaircase({
+    type,
+    x: spot.x,
+    z: spot.z,
+    baseY: 0,
+    height: 3.0,
+    rotDeg: 0,
+    width: size,
+    landing: size,
+  });
 }
 
 function addTower(randomHeight = false) {
@@ -1358,6 +1624,8 @@ const ui = {
   addPyramid: document.getElementById("add-pyramid"),
   addTower: document.getElementById("add-tower"),
   addRandomTower: document.getElementById("add-random-tower"),
+  addBlockHole: document.getElementById("add-block-hole"),
+  addPyramidHole: document.getElementById("add-pyramid-hole"),
   addRandomObject: document.getElementById("add-random-object"),
   newHeight: document.getElementById("new-height"),
   newHeightVal: document.getElementById("new-height-val"),
@@ -1613,7 +1881,7 @@ function refreshStairUI() {
     selCount > 1 ? `Delete ${selCount} Selected` : "Delete Selected";
 
   const sel = getSelectedStair();
-  const canAttachStair = !!sel && sel.type !== "pyramid";
+  const canAttachStair = !!sel && sel.type !== "pyramid" && !isHoleType(sel.type);
   ui.selectedControls.classList.toggle("hidden", !sel);
   ui.stairSelect.disabled = staircases.length === 0;
   ui.addTopStraight.disabled = !canAttachStair;
@@ -1624,14 +1892,19 @@ function refreshStairUI() {
 
   const isBlock = sel.type === "block";
   const isPyramid = sel.type === "pyramid";
-  const isShape = isBlock || isPyramid;
+  const isHole = isHoleType(sel.type);
+  const isShape = isBlock || isPyramid || isHole;
 
-  ui.baseYRow.classList.toggle("hidden", isBlock);
+  ui.baseYRow.classList.toggle("hidden", isBlock || isHole);
   ui.blockHeightRow.classList.toggle("hidden", !isShape);
   ui.blockWindowsRow.classList.toggle("hidden", !isBlock);
   ui.stepsRow.classList.toggle("hidden", isShape);
   ui.solidBaseRow.classList.toggle("hidden", isShape);
-  ui.heightLabel.firstChild.textContent = isPyramid ? "Pyramid height " : "Block height ";
+  ui.heightLabel.firstChild.textContent = isHole
+    ? "Hole depth "
+    : isPyramid
+    ? "Pyramid height "
+    : "Block height ";
   ui.depthLabel.firstChild.textContent = isShape ? "Depth " : "Landing depth ";
 
   if (isBlock) {
@@ -2004,7 +2277,32 @@ function markWalkerNavDirty() {
   walkerNavDirty = true;
 }
 
+function isPointOverHole(x, z, pad = 0.25) {
+  for (const s of staircases) {
+    if (!isHoleType(s.type)) continue;
+    const dx = x - s.x;
+    const dz = z - s.z;
+    const rad = THREE.MathUtils.degToRad(-s.rotDeg);
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const lx = dx * cos + dz * sin;
+    const lz = -dx * sin + dz * cos;
+    if (
+      lx >= -s.width / 2 - pad &&
+      lx <= s.width / 2 + pad &&
+      lz >= -s.landing - pad &&
+      lz <= pad
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function sampleNavCell(x, z) {
+  if (isPointOverHole(x, z, 0.2)) {
+    return { y: -1, walkable: false };
+  }
   walkerRayOrigin.set(x, 40, z);
   walkerDownRay.set(walkerRayOrigin, walkerDownDir);
   walkerDownRay.far = 45;
@@ -2933,6 +3231,14 @@ ui.addPyramid.addEventListener("click", () => {
 });
 ui.addTower.addEventListener("click", () => addTower(false));
 ui.addRandomTower.addEventListener("click", () => addTower(true));
+ui.addBlockHole.addEventListener("click", () => {
+  pushUndoSnapshot();
+  addHole("block-hole");
+});
+ui.addPyramidHole.addEventListener("click", () => {
+  pushUndoSnapshot();
+  addHole("pyramid-hole");
+});
 ui.addRandomObject.addEventListener("click", addRandomObject);
 ui.newHeight.addEventListener("input", (e) => {
   state.newHeight = Number(e.target.value);
@@ -3370,7 +3676,7 @@ renderer.domElement.addEventListener("pointerdown", (e) => {
     return;
   }
 
-  const hits = raycaster.intersectObjects(staircasesRoot.children, false);
+  const hits = raycaster.intersectObjects(staircasesRoot.children, true);
   if (hits.length > 0 && hits[0].object.userData.stairId != null) {
     const hit = hits[0];
     const hitId = hit.object.userData.stairId;
@@ -3452,7 +3758,7 @@ renderer.domElement.addEventListener("pointermove", (e) => {
     renderer.domElement.style.cursor = "pointer";
     return;
   }
-  const stairHits = raycaster.intersectObjects(staircasesRoot.children, false);
+  const stairHits = raycaster.intersectObjects(staircasesRoot.children, true);
   if (stairHits.length > 0) {
     const hitId = stairHits[0].object.userData.stairId;
     renderer.domElement.style.cursor = selectedStairIds.has(hitId) ? "grab" : "pointer";
@@ -3496,7 +3802,7 @@ renderer.domElement.addEventListener("pointerup", (e) => {
     return;
   }
 
-  const stairHits = raycaster.intersectObjects(staircasesRoot.children, false);
+  const stairHits = raycaster.intersectObjects(staircasesRoot.children, true);
   if (stairHits.length > 0 && stairHits[0].object.userData.stairId != null) {
     const hitId = stairHits[0].object.userData.stairId;
     if (e.shiftKey || e.metaKey || e.ctrlKey) {
@@ -3583,6 +3889,13 @@ function animate() {
     if (item.ring.visible) {
       item.ring.quaternion.copy(camera.quaternion);
     }
+  }
+
+  for (const beacon of beaconItems) {
+    const pulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * beacon.speed + beacon.phase));
+    beacon.haloMat.opacity = 0.28 + pulse * 0.62;
+    const s = 0.65 + pulse * 0.55;
+    beacon.halo.scale.set(s, s, 1);
   }
 
   starfield.stars.rotation.y = t * 0.004;
