@@ -797,6 +797,7 @@ function clearAllObjects() {
   }
   nextStairId = 1;
   setSingleSelection(null);
+  if (typeof walkerHasSpawned !== "undefined") walkerHasSpawned = false;
 }
 
 function clearAllLights() {
@@ -2081,14 +2082,16 @@ function findNearestUnvisitedPath(startX, startZ, allowReset = true) {
     const curCost = cost[curIdx];
 
     if (curIdx !== startIdx && cur.walkable && !walkerVisited.has(curIdx) && !walkerBlockedCells.has(curIdx)) {
-      // Highest priority: climb to the highest reachable unvisited point first
+      // Highest priority: climb to the highest reachable unvisited point first,
+      // adding slight tie-break randomness so each run picks a fresh path among peaks.
+      const tieScore = curCost + Math.random() * 2.5;
       if (cur.y > maxUnvisitedY + 0.15) {
         maxUnvisitedY = cur.y;
         bestHighIdx = curIdx;
-        bestHighCost = curCost;
-      } else if (cur.y >= maxUnvisitedY - 0.15 && maxUnvisitedY > 0.25 && curCost < bestHighCost) {
+        bestHighCost = tieScore;
+      } else if (cur.y >= maxUnvisitedY - 0.15 && maxUnvisitedY > 0.25 && tieScore < bestHighCost) {
         bestHighIdx = curIdx;
-        bestHighCost = curCost;
+        bestHighCost = tieScore;
       }
 
       const s = scoreInterestCell(cur, curCost);
@@ -2263,6 +2266,8 @@ function setWalkerFirstPerson(enabled) {
 
 ui.toggleFpv.addEventListener("click", () => setWalkerFirstPerson(!walkerFirstPerson));
 
+let walkerHasSpawned = false;
+
 function setWalkerActive(enabled) {
   if (!enabled) {
     if (walkerFirstPerson) setWalkerFirstPerson(false);
@@ -2298,33 +2303,51 @@ function setWalkerActive(enabled) {
     walker.root.visible = true;
     ui.toggleWalker.classList.add("active");
     ui.toggleWalker.textContent = "Stop Walk";
-    walkerNavDirty = true;
-    walkerVisited.clear();
-    walkerBlockedCells.clear();
     walkerQueue.length = 0;
     walkerPauseTimer = 0;
     walkerBlockedTimer = 0;
     walkerStuckTimer = 0;
-
-    // Spawn at a nice open entry point (front of first grounded staircase if present)
-    const groundStair = staircases.find((s) => s.type === "stair" && s.baseY < 0.25);
-    let startX = 0;
-    let startZ = 4.2;
-    if (groundStair) {
-      const p = getStairLocalWorldPoint(groundStair, 0, 1.4);
-      startX = p.x;
-      startZ = p.z;
-    }
-    const groundY = sampleWalkSurface(startX, startZ, 0) ?? 0;
-    walker.root.position.set(startX, groundY, startZ);
+    walkerStuckCount = 0;
     walkerVelY = 0;
     walkerGrounded = true;
+
+    let startX = walker.root.position.x;
+    let startZ = walker.root.position.z;
+    let startYaw = walkerHeading.yaw;
+
+    // Only pick a fresh spawn the first time in a scene (or after clearing/generating);
+    // otherwise resume right where the walker left off instead of resetting every time.
+    if (!walkerHasSpawned) {
+      walkerNavDirty = true;
+      walkerVisited.clear();
+      walkerBlockedCells.clear();
+      ensureWalkerNav();
+
+      const groundStairs = staircases.filter((s) => s.type === "stair" && s.baseY < 0.25);
+      if (groundStairs.length > 0 && Math.random() < 0.65) {
+        const chosen = pickRandom(groundStairs);
+        const p = getStairLocalWorldPoint(chosen, 0, 1.4);
+        startX = p.x;
+        startZ = p.z;
+        startYaw = THREE.MathUtils.degToRad(chosen.rotDeg) + Math.PI;
+      } else {
+        const openCell = findOpenRespawnCell();
+        if (openCell) {
+          startX = openCell.x;
+          startZ = openCell.z;
+        }
+        startYaw = randRange(0, Math.PI * 2);
+      }
+      walkerHasSpawned = true;
+    }
+
+    const groundY = sampleWalkSurface(startX, startZ, walker.root.position.y) ?? 0;
+    walker.root.position.set(startX, groundY, startZ);
     walkerProgressPos.copy(walker.root.position);
     walkerAnchorPos.copy(walker.root.position);
-    walkerStuckCount = 0;
-    walkerHeading.yaw = 0;
-    walker.root.rotation.y = walkerHeading.yaw;
-    walkerCamYaw = Math.PI + walkerCamAngleOffset;
+    walkerHeading.yaw = startYaw;
+    walker.root.rotation.y = startYaw;
+    walkerCamYaw = startYaw + Math.PI + walkerCamAngleOffset;
     walkerCamGoalYaw = walkerCamYaw;
     walkerCamHeightOffset = 0;
     walkerCamGoalHeight = 0;
@@ -2333,8 +2356,6 @@ function setWalkerActive(enabled) {
     ensureWalkerNav();
     markCellAreaVisited(startX, startZ);
     advanceWalkerTarget();
-  } else {
-    walkerFollowCamera = false;
   }
 }
 
