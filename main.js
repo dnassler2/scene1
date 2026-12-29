@@ -577,9 +577,124 @@ function buildStairGeometry(stair) {
   return geo;
 }
 
+const sharedWindowMat = new THREE.MeshBasicMaterial({
+  color: "#ffe07a",
+});
+
+function createSeededRand(seed) {
+  let s = (seed >>> 0) || 1;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+function getBlockWindowSlots(block) {
+  const w = block.width;
+  const h = block.height;
+  const d = block.landing;
+  if (h < 1.1 || Math.min(w, d) < 0.7) return [];
+
+  const winW = 0.22;
+  const padX = 0.28;
+  const padBottom = 0.55;
+  const padTop = 0.38;
+  const usableH = h - padBottom - padTop;
+  if (usableH < 0.25) return [];
+
+  const rowStep = 0.62;
+  const rows = Math.max(1, Math.floor(usableH / rowStep) + 1);
+  const eps = 0.014;
+
+  // Four vertical faces of the block (local origin at front-bottom-center, extending toward -Z)
+  const faces = [
+    { span: w, rotY: 0, place: (u, y) => [u, y, eps] },                            // Front (+Z)
+    { span: w, rotY: Math.PI, place: (u, y) => [u, y, -d - eps] },                 // Back (-Z)
+    { span: d, rotY: Math.PI / 2, place: (u, y) => [w / 2 + eps, y, -d / 2 + u] }, // Right (+X)
+    { span: d, rotY: -Math.PI / 2, place: (u, y) => [-w / 2 - eps, y, -d / 2 + u] }, // Left (-X)
+  ];
+
+  const allSlots = [];
+  for (const face of faces) {
+    const usableW = face.span - padX * 2;
+    if (usableW < winW) continue;
+    const cols = Math.max(1, Math.floor(usableW / 0.48) + 1);
+    for (let r = 0; r < rows; r++) {
+      const y = rows === 1
+        ? padBottom + usableH * 0.5
+        : padBottom + (r / (rows - 1)) * usableH;
+      for (let c = 0; c < cols; c++) {
+        const u = cols === 1 ? 0 : -usableW / 2 + (c / (cols - 1)) * usableW;
+        allSlots.push({ face, u, y });
+      }
+    }
+  }
+  return allSlots;
+}
+
+function buildBlockWindows(block) {
+  const group = new THREE.Group();
+  group.name = `windows-${block.id}`;
+
+  const allSlots = getBlockWindowSlots(block);
+  if (allSlots.length === 0) {
+    block.maxWindows = 0;
+    if (block.windowCount == null) block.windowCount = 0;
+    return group;
+  }
+
+  const rand = createSeededRand(block.windowSeed ?? block.id * 97 + 13);
+  // Shuffle deterministically so scrubbing the Windows slider smoothly turns windows on/off
+  for (let i = allSlots.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = allSlots[i];
+    allSlots[i] = allSlots[j];
+    allSlots[j] = tmp;
+  }
+
+  block.maxWindows = allSlots.length;
+  if (block.windowCount == null) {
+    // Initial random style: ~30% none, ~35% just a couple (1–3), ~35% fuller grid
+    const styleRoll = rand();
+    if (styleRoll < 0.3) {
+      block.windowCount = 0;
+    } else if (styleRoll < 0.65) {
+      block.windowCount = Math.min(allSlots.length, 1 + Math.floor(rand() * 3));
+    } else {
+      const litChance = 0.22 + rand() * 0.45;
+      block.windowCount = Math.max(1, Math.round(allSlots.length * litChance));
+    }
+  }
+
+  const count = Math.min(allSlots.length, Math.max(0, Math.round(block.windowCount)));
+  if (count === 0) return group;
+
+  const winGeo = new THREE.PlaneGeometry(0.22, 0.3);
+  for (let i = 0; i < count; i++) {
+    const { face, u, y } = allSlots[i];
+    const [wx, wy, wz] = face.place(u, y);
+    const mesh = new THREE.Mesh(winGeo, sharedWindowMat);
+    mesh.position.set(wx, wy, wz);
+    mesh.rotation.y = face.rotY;
+    group.add(mesh);
+  }
+
+  return group;
+}
+
 function rebuildStairMesh(stair) {
   if (stair.mesh) {
     stair.mesh.geometry.dispose();
+    // Remove previous window children cleanly before rebuilding
+    for (let i = stair.mesh.children.length - 1; i >= 0; i--) {
+      const child = stair.mesh.children[i];
+      if (child.name && child.name.startsWith("windows-")) {
+        child.traverse((node) => {
+          if (node.isMesh && node.geometry) node.geometry.dispose();
+        });
+        stair.mesh.remove(child);
+      }
+    }
   } else {
     stair.mesh = new THREE.Mesh(new THREE.BufferGeometry(), stairMaterialBase);
     stair.mesh.castShadow = true;
@@ -592,6 +707,11 @@ function rebuildStairMesh(stair) {
   stair.mesh.position.set(stair.x, stair.baseY, stair.z);
   stair.mesh.rotation.y = THREE.MathUtils.degToRad(stair.rotDeg);
   stair.mesh.name = `staircase-${stair.id}`;
+
+  if (stair.type === "block") {
+    stair.mesh.add(buildBlockWindows(stair));
+  }
+
   if (typeof walkerNavDirty !== "undefined") walkerNavDirty = true;
   updateSelectionVisuals();
 }
@@ -653,6 +773,9 @@ function addStaircase(options = {}) {
     width: options.width ?? DEFAULT_STAIR_WIDTH,
     landing: options.landing ?? (type === "block" || type === "pyramid" ? 1.5 : DEFAULT_STAIR_LANDING),
     solidBase: options.solidBase ?? true,
+    windowSeed: options.windowSeed ?? Math.floor(Math.random() * 1000000) + 1,
+    windowCount: options.windowCount ?? null,
+    maxWindows: 0,
     mesh: null,
   };
   staircases.push(stair);
@@ -718,13 +841,14 @@ function addFromTopOfSelected(turn = "straight") {
 
 function addSolidBlock() {
   const parent = getSelectedStair();
-  // Place cleanly beside the selected item (or near origin if none exists)
-  const offsetX = parent ? parent.x + parent.width / 2 + 2.2 : 0;
-  const offsetZ = parent ? parent.z : 1.0;
+  // Place cleanly beside the selected item (or in an open ground spot if none exists)
+  const spot = parent
+    ? { x: Number((parent.x + parent.width / 2 + 2.2).toFixed(2)), z: Number(parent.z.toFixed(2)) }
+    : findOpenGroundSpot(3.2, 2.0);
   addStaircase({
     type: "block",
-    x: Number(offsetX.toFixed(2)),
-    z: Number(offsetZ.toFixed(2)),
+    x: spot.x,
+    z: spot.z,
     baseY: 0,
     height: Number(state.newHeight.toFixed(2)),
     rotDeg: parent ? parent.rotDeg : 0,
@@ -733,13 +857,50 @@ function addSolidBlock() {
   });
 }
 
+function findOpenGroundSpot(defaultX = 0, defaultZ = 4.5) {
+  // Check default spot first, then spiral outward so newly added items never hide inside the hero monolith
+  const hasOverlap = (x, z, minDist = 2.6) =>
+    staircases.some((s) => Math.hypot(s.x - x, s.z - z) < minDist);
+
+  if (!hasOverlap(defaultX, defaultZ)) {
+    return { x: defaultX, z: defaultZ };
+  }
+  for (let r = 3.5; r <= 18; r += 2.2) {
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      const x = Number((Math.cos(a) * r).toFixed(2));
+      const z = Number((Math.sin(a) * r).toFixed(2));
+      if (!hasOverlap(x, z)) {
+        return { x, z };
+      }
+    }
+  }
+  return { x: defaultX, z: defaultZ };
+}
+
+function addGroundStaircase() {
+  const spot = findOpenGroundSpot(0, 5.5);
+  addStaircase({
+    type: "stair",
+    x: spot.x,
+    z: spot.z,
+    baseY: 0,
+    rotDeg: 0,
+    steps: 10,
+    width: DEFAULT_STAIR_WIDTH,
+    landing: DEFAULT_STAIR_LANDING,
+    solidBase: true,
+  });
+}
+
 function addPyramid() {
   const parent = getSelectedStair();
   if (!parent || parent.type === "pyramid") {
+    const spot = findOpenGroundSpot(3.5, 4.0);
     addStaircase({
       type: "pyramid",
-      x: 0,
-      z: 0.75,
+      x: spot.x,
+      z: spot.z,
       baseY: 0,
       height: DEFAULT_STAIR_WIDTH,
       rotDeg: 0,
@@ -1192,6 +1353,7 @@ const ui = {
   addTopStraight: document.getElementById("add-top-straight"),
   addTopLeft: document.getElementById("add-top-left"),
   addTopRight: document.getElementById("add-top-right"),
+  addGroundStair: document.getElementById("add-ground-stair"),
   addSolidBlock: document.getElementById("add-solid-block"),
   addPyramid: document.getElementById("add-pyramid"),
   addTower: document.getElementById("add-tower"),
@@ -1209,6 +1371,9 @@ const ui = {
   heightLabel: document.getElementById("height-label"),
   blockHeight: document.getElementById("block-height"),
   blockHeightVal: document.getElementById("block-height-val"),
+  blockWindowsRow: document.getElementById("block-windows-row"),
+  blockWindows: document.getElementById("block-windows"),
+  blockWindowsVal: document.getElementById("block-windows-val"),
   stairBaseY: document.getElementById("stair-base-y"),
   stairBaseYVal: document.getElementById("stair-base-y-val"),
   stairX: document.getElementById("stair-x"),
@@ -1282,6 +1447,8 @@ function captureSnapshot() {
       width: s.width,
       landing: s.landing,
       solidBase: s.solidBase,
+      windowSeed: s.windowSeed,
+      windowCount: s.windowCount,
     })),
     nextLightId,
     selectedLightId,
@@ -1461,10 +1628,20 @@ function refreshStairUI() {
 
   ui.baseYRow.classList.toggle("hidden", isBlock);
   ui.blockHeightRow.classList.toggle("hidden", !isShape);
+  ui.blockWindowsRow.classList.toggle("hidden", !isBlock);
   ui.stepsRow.classList.toggle("hidden", isShape);
   ui.solidBaseRow.classList.toggle("hidden", isShape);
   ui.heightLabel.firstChild.textContent = isPyramid ? "Pyramid height " : "Block height ";
   ui.depthLabel.firstChild.textContent = isShape ? "Depth " : "Landing depth ";
+
+  if (isBlock) {
+    const maxW = sel.maxWindows ?? 0;
+    const curW = Math.min(maxW, Math.max(0, sel.windowCount ?? 0));
+    ui.blockWindows.max = String(maxW);
+    ui.blockWindows.disabled = maxW === 0;
+    ui.blockWindows.value = String(curW);
+    ui.blockWindowsVal.textContent = `${curW}/${maxW}`;
+  }
 
   ui.selBaseInfo.textContent = sel.baseY.toFixed(2);
   ui.selTopInfo.textContent = getStairTopY(sel).toFixed(2);
@@ -2113,10 +2290,14 @@ function findNearestUnvisitedPath(startX, startZ, allowReset = true) {
       if (settled[nIdx] || walkerBlockedCells.has(nIdx)) continue;
       const nb = cells[nIdx];
       if (!nb.walkable) continue;
-      // Allow stepping up/down stairs smoothly, block sheer block walls
-      if (Math.abs(nb.y - cur.y) > 0.62) continue;
+      const deltaY = nb.y - cur.y;
+      // Allow normal stairs (<= 0.62m), autonomous jumps up onto blocks/ledges (<= 2.8m),
+      // and clean drop-downs off ledges (<= 6.0m).
+      if (deltaY > 2.8 || deltaY < -6.0) continue;
 
-      // Extra cost for cells hugging sheer walls on the floor so routes steer clear
+      // Extra cost for cells hugging sheer walls on the floor so routes steer clear,
+      // plus a mild jump penalty so stairs remain preferred when conveniently nearby.
+      const jumpPenalty = deltaY > 0.62 ? 1.8 + deltaY * 0.45 : deltaY < -0.9 ? 0.6 : 0;
       const wallPenalty =
         nb.y < 0.15
           ? nb.wallDist === 0
@@ -2125,7 +2306,7 @@ function findNearestUnvisitedPath(startX, startZ, allowReset = true) {
             ? 0.9
             : 0
           : 0;
-      const nextCost = curCost + 1 + wallPenalty;
+      const nextCost = curCost + 1 + wallPenalty + jumpPenalty;
       if (nextCost < cost[nIdx]) {
         cost[nIdx] = nextCost;
         parent[nIdx] = curIdx;
@@ -2505,28 +2686,81 @@ function updateWalker(dt) {
       if (Math.abs(diff) > 0.7) {
         walkerBlockedTimer = 0;
       } else {
-        const result = isStepClearOfWalls(pos, walkerHeading.yaw, stepDist);
-        if (result.ok) {
-          pos.x += Math.sin(walkerHeading.yaw) * stepDist;
-          pos.z += Math.cos(walkerHeading.yaw) * stepDist;
-          pos.y += (result.surfaceY - pos.y) * Math.min(1, dt * 14);
+        const riseNeeded = walkerTarget.y - pos.y;
+        // Initiate an autonomous jump when the next cell/ledge sits higher than a normal step
+        if (walkerGrounded && riseNeeded > 0.58 && riseNeeded <= 3.0 && dist < 2.4) {
+          const jumpVel = Math.sqrt(2 * WALKER_GRAVITY * (riseNeeded + 0.72));
+          walkerVelY = THREE.MathUtils.clamp(jumpVel, WALKER_JUMP_VELOCITY, 10.8);
+          walkerGrounded = false;
+        }
+
+        if (!walkerGrounded) {
+          // While airborne, arc smoothly over the ledge/block toward the target
+          const airSpeed = riseNeeded > 0.25 ? 2.45 : 2.2;
+          pos.x += Math.sin(walkerHeading.yaw) * airSpeed * dt;
+          pos.z += Math.cos(walkerHeading.yaw) * airSpeed * dt;
           markCellAreaVisited(pos.x, pos.z);
-          speed = moveSpeed;
+          speed = airSpeed;
           walkerBlockedTimer = 0;
         } else {
-          // Wait briefly while finishing turn, then blacklist the blocked cell & replan
-          walkerBlockedTimer += dt;
-          if (walkerBlockedTimer > 0.35) {
+          const result = isStepClearOfWalls(pos, walkerHeading.yaw, stepDist);
+          if (result.ok) {
+            pos.x += Math.sin(walkerHeading.yaw) * stepDist;
+            pos.z += Math.cos(walkerHeading.yaw) * stepDist;
+            if (pos.y - result.surfaceY > 0.55) {
+              // Stepping off a ledge: let gravity carry it smoothly downward
+              walkerGrounded = false;
+              walkerVelY = Math.max(walkerVelY, 0);
+            } else {
+              pos.y += (result.surfaceY - pos.y) * Math.min(1, dt * 14);
+            }
+            markCellAreaVisited(pos.x, pos.z);
+            speed = moveSpeed;
             walkerBlockedTimer = 0;
-            const tIdx = worldToNavIdx(walkerTarget.x, walkerTarget.z);
-            if (tIdx >= 0) walkerBlockedCells.add(tIdx);
-            markCellAreaVisited(walkerTarget.x, walkerTarget.z);
-            walkerQueue.length = 0;
-            enqueueNextWalkerRoute();
-            advanceWalkerTarget();
+          } else {
+            // If blocked by a jumpable block/ledge directly ahead, leap onto it!
+            const aheadY = sampleNavCell(
+              pos.x + Math.sin(walkerHeading.yaw) * 1.15,
+              pos.z + Math.cos(walkerHeading.yaw) * 1.15
+            );
+            const ledgeRise = aheadY && aheadY.walkable ? aheadY.y - pos.y : 0;
+            if (ledgeRise > 0.55 && ledgeRise <= 2.8) {
+              const jumpVel = Math.sqrt(2 * WALKER_GRAVITY * (ledgeRise + 0.72));
+              walkerVelY = THREE.MathUtils.clamp(jumpVel, WALKER_JUMP_VELOCITY, 10.8);
+              walkerGrounded = false;
+              walkerBlockedTimer = 0;
+            } else {
+              // Wait briefly while finishing turn, then blacklist the blocked cell & replan
+              walkerBlockedTimer += dt;
+              if (walkerBlockedTimer > 0.35) {
+                walkerBlockedTimer = 0;
+                const tIdx = worldToNavIdx(walkerTarget.x, walkerTarget.z);
+                if (tIdx >= 0) walkerBlockedCells.add(tIdx);
+                markCellAreaVisited(walkerTarget.x, walkerTarget.z);
+                walkerQueue.length = 0;
+                enqueueNextWalkerRoute();
+                advanceWalkerTarget();
+              }
+            }
           }
         }
       }
+    }
+
+    // Gravity & landing physics for autonomous jumps and drop-offs
+    const groundBelowY = sampleWalkSurface(pos.x, pos.z, pos.y) ?? 0;
+    if (!walkerGrounded || pos.y > groundBelowY + 0.08) {
+      walkerGrounded = false;
+      walkerVelY -= WALKER_GRAVITY * dt;
+      pos.y += walkerVelY * dt;
+      if (walkerVelY <= 0 && pos.y <= groundBelowY) {
+        pos.y = groundBelowY;
+        walkerVelY = 0;
+        walkerGrounded = true;
+      }
+    } else {
+      walkerVelY = 0;
+      walkerGrounded = true;
     }
 
     // Progress & anti-trap watchdog: reset stuck counter only once the walker covers real ground.
@@ -2685,6 +2919,10 @@ ui.addTopRight.addEventListener("click", () => {
   pushUndoSnapshot();
   addFromTopOfSelected("right");
 });
+ui.addGroundStair.addEventListener("click", () => {
+  pushUndoSnapshot();
+  addGroundStaircase();
+});
 ui.addSolidBlock.addEventListener("click", () => {
   pushUndoSnapshot();
   addSolidBlock();
@@ -2724,6 +2962,7 @@ function bindUndoOnPointerDown(el) {
 [
   ui.stairBaseY,
   ui.blockHeight,
+  ui.blockWindows,
   ui.stairX,
   ui.stairZ,
   ui.stairSteps,
@@ -2742,6 +2981,9 @@ ui.stairBaseY.addEventListener("input", (e) => {
 });
 ui.blockHeight.addEventListener("input", (e) => {
   updateSelected((s) => (s.height = Number(e.target.value)));
+});
+ui.blockWindows.addEventListener("input", (e) => {
+  updateSelected((s) => (s.windowCount = Number(e.target.value)));
 });
 ui.stairX.addEventListener("input", (e) => {
   const sel = getSelectedStair();
