@@ -1614,6 +1614,11 @@ let walkerCamHeightOffset = 0;
 let walkerCamBlockedTimer = 0;
 let walkerCamGoalYaw = 0;
 let walkerCamGoalHeight = 0;
+let walkerManualMode = false;
+const walkerKeys = { up: false, down: false, left: false, right: false };
+const walkerManualForward = new THREE.Vector3();
+const walkerManualRight = new THREE.Vector3();
+const walkerManualMove = new THREE.Vector3();
 const walkerDownRay = new THREE.Raycaster();
 const walkerRayOrigin = new THREE.Vector3();
 const walkerDownDir = new THREE.Vector3(0, -1, 0);
@@ -1730,6 +1735,19 @@ function createWalker() {
 
   root.add(bodyPivot);
 
+  // Subtle forward direction chevron (visible during manual steering so heading is unmistakable)
+  const dirConeGeo = new THREE.ConeGeometry(0.11, 0.28, 4);
+  dirConeGeo.rotateX(Math.PI / 2); // Point tip along +Z
+  const dirConeMat = new THREE.MeshBasicMaterial({
+    color: "#ffe6b8",
+    transparent: true,
+    opacity: 0.9,
+  });
+  const dirPointer = new THREE.Mesh(dirConeGeo, dirConeMat);
+  dirPointer.position.set(0, 1.12, 0.72);
+  dirPointer.visible = false;
+  root.add(dirPointer);
+
   // Subtle personal lantern light so the dipyramid softly lights nearby concrete steps
   const lamp = new THREE.PointLight("#ffe1ae", 7.5, 6.5, 2);
   lamp.position.set(0, 1.15, 0.35);
@@ -1739,7 +1757,7 @@ function createWalker() {
   root.visible = false;
   scene.add(root);
 
-  return { root, bodyPivot };
+  return { root, bodyPivot, dirPointer };
 }
 
 const walker = createWalker();
@@ -2013,6 +2031,9 @@ function findNearestUnvisitedPath(startX, startZ, allowReset = true) {
 
   let targetIdx = -1;
   let bestScore = -Infinity;
+  let bestHighIdx = -1;
+  let maxUnvisitedY = 0.25;
+  let bestHighCost = Infinity;
   let hasUnvisitedHighlight = false;
 
   while (open.length > 0) {
@@ -2037,6 +2058,16 @@ function findNearestUnvisitedPath(startX, startZ, allowReset = true) {
     const curCost = cost[curIdx];
 
     if (curIdx !== startIdx && cur.walkable && !walkerVisited.has(curIdx) && !walkerBlockedCells.has(curIdx)) {
+      // Highest priority: climb to the highest reachable unvisited point first
+      if (cur.y > maxUnvisitedY + 0.15) {
+        maxUnvisitedY = cur.y;
+        bestHighIdx = curIdx;
+        bestHighCost = curCost;
+      } else if (cur.y >= maxUnvisitedY - 0.15 && maxUnvisitedY > 0.25 && curCost < bestHighCost) {
+        bestHighIdx = curIdx;
+        bestHighCost = curCost;
+      }
+
       const s = scoreInterestCell(cur, curCost);
       // Track whether any interesting area (stairs, light pool, or landmark perimeter) remains
       if (cur.y > 0.2 || s > 2.2) hasUnvisitedHighlight = true;
@@ -2075,6 +2106,11 @@ function findNearestUnvisitedPath(startX, startZ, allowReset = true) {
         open.push(nIdx);
       }
     }
+  }
+
+  // Strict top priority: route to the highest reachable unvisited point if one exists
+  if (bestHighIdx !== -1) {
+    targetIdx = bestHighIdx;
   }
 
   // Reset visited history once all interesting spots (stairs, lights, landmarks) are covered,
@@ -2158,6 +2194,8 @@ function setWalkerActive(enabled) {
   if (!enabled) {
     walkerActive = false;
     walkerFollowCamera = false;
+    walkerManualMode = false;
+    walkerKeys.up = walkerKeys.down = walkerKeys.left = walkerKeys.right = false;
     walker.root.visible = false;
     ui.toggleWalker.classList.remove("active");
     ui.toggleWalker.textContent = "Walker";
@@ -2169,11 +2207,13 @@ function setWalkerActive(enabled) {
     // If the walker is already strolling (e.g. from global Explore view), smoothly
     // re-attach the follow camera instead of teleporting it back to spawn.
     if (walkerActive) {
+      walkerManualMode = false;
       walkerFollowCamera = true;
       walkerCamGoalYaw = walkerCamYaw;
       return;
     }
     walkerActive = true;
+    walkerManualMode = false;
     walker.root.visible = true;
     ui.toggleWalker.classList.add("active");
     ui.toggleWalker.textContent = "Stop Walk";
@@ -2252,7 +2292,35 @@ function updateWalker(dt) {
   const pos = walker.root.position;
   let speed = 0;
 
-  if (walkerPauseTimer > 0) {
+  if (walkerManualMode) {
+    // Heading-based steering: Left/Right turn in place, Up/Down move straight forward/backward
+    const turnInput = (walkerKeys.left ? 1 : 0) - (walkerKeys.right ? 1 : 0);
+    const driveInput = (walkerKeys.up ? 1 : 0) - (walkerKeys.down ? 1 : 0);
+
+    if (turnInput !== 0) {
+      const turnSpeed = 2.1; // radians/sec for smooth, precise aiming
+      walkerHeading.yaw += turnInput * turnSpeed * dt;
+    }
+
+    if (driveInput !== 0) {
+      const moveSpeed = driveInput > 0 ? 2.85 : 2.15;
+      const stepDist = moveSpeed * dt;
+      const moveYaw = driveInput > 0 ? walkerHeading.yaw : walkerHeading.yaw + Math.PI;
+      const result = isStepClearOfWalls(pos, moveYaw, stepDist);
+      if (result.ok) {
+        pos.x += Math.sin(moveYaw) * stepDist;
+        pos.z += Math.cos(moveYaw) * stepDist;
+        pos.y += (result.surfaceY - pos.y) * Math.min(1, dt * 14);
+        markCellAreaVisited(pos.x, pos.z);
+        speed = driveInput * moveSpeed;
+      }
+    }
+
+    walkerProgressPos.copy(pos);
+    walkerAnchorPos.copy(pos);
+    walkerStuckTimer = 0;
+    walkerStuckCount = 0;
+  } else if (walkerPauseTimer > 0) {
     walkerPauseTimer -= dt;
   } else {
     const dx = walkerTarget.x - pos.x;
@@ -2343,12 +2411,14 @@ function updateWalker(dt) {
   }
 
   walker.root.rotation.y = walkerHeading.yaw;
+  walker.dirPointer.visible = walkerManualMode;
 
   // Animate abstract triangular dipyramid: gentle hover bob, slow spin, and forward lean
-  walkerWalkPhase += dt * (speed > 0.1 ? 3.2 : 1.3);
+  const moving = Math.abs(speed) > 0.1;
+  walkerWalkPhase += dt * (moving ? 3.2 : 1.3);
   walker.bodyPivot.position.y = 1.12 + Math.sin(walkerWalkPhase * 1.4) * 0.12;
-  walker.bodyPivot.rotation.y += dt * (speed > 0.1 ? 0.9 : 0.45);
-  const desiredTilt = speed > 0.1 ? 0.2 : 0;
+  walker.bodyPivot.rotation.y += dt * (moving ? 0.9 : 0.45);
+  const desiredTilt = speed > 0.1 ? 0.2 : speed < -0.1 ? -0.15 : 0;
   walker.bodyPivot.rotation.x += (desiredTilt - walker.bodyPivot.rotation.x) * Math.min(1, dt * 5);
 
   // Smooth cinema-gimbal follow camera focused on the walker with calm occlusion avoidance
@@ -2358,7 +2428,10 @@ function updateWalker(dt) {
     walkerDesiredTarget.set(pos.x, pos.y + 1.2, pos.z);
 
     // Gently follow the walker's general heading without whipping on sharp corner turns
-    const desiredBaseYaw = walkerHeading.yaw + Math.PI + walkerCamAngleOffset;
+    // (In manual mode, align cleanly behind the walker so straight-ahead aiming feels exact.)
+    const desiredBaseYaw = walkerManualMode
+      ? walkerHeading.yaw + Math.PI
+      : walkerHeading.yaw + Math.PI + walkerCamAngleOffset;
     let baseYawDiff = desiredBaseYaw - walkerCamGoalYaw;
     while (baseYawDiff > Math.PI) baseYawDiff -= Math.PI * 2;
     while (baseYawDiff < -Math.PI) baseYawDiff += Math.PI * 2;
@@ -2714,6 +2787,25 @@ window.addEventListener("keydown", (e) => {
   const tag = e.target && e.target.tagName;
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
 
+  const arrowKeyMap = {
+    ArrowUp: "up",
+    ArrowDown: "down",
+    ArrowLeft: "left",
+    ArrowRight: "right",
+  };
+  if (arrowKeyMap[e.key]) {
+    e.preventDefault();
+    cancelAutoCycle();
+    walkerKeys[arrowKeyMap[e.key]] = true;
+    if (!walkerActive) {
+      setWalkerActive(true);
+    }
+    walkerManualMode = true;
+    walkerQueue.length = 0;
+    walkerPauseTimer = 0;
+    return;
+  }
+
   if ((e.key === "z" || e.key === "Z") && !e.altKey) {
     e.preventDefault();
     cancelAutoCycle();
@@ -2731,6 +2823,13 @@ window.addEventListener("keydown", (e) => {
     updateSelectionVisuals();
     refreshStairUI();
   }
+});
+
+window.addEventListener("keyup", (e) => {
+  if (e.key === "ArrowUp") walkerKeys.up = false;
+  else if (e.key === "ArrowDown") walkerKeys.down = false;
+  else if (e.key === "ArrowLeft") walkerKeys.left = false;
+  else if (e.key === "ArrowRight") walkerKeys.right = false;
 });
 
 ui.resetCamera.addEventListener("click", () => {
