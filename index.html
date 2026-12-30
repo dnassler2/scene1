@@ -48,6 +48,16 @@
         </button>
 
         <label class="control-row compact-row">
+          <span>Explore orbit style</span>
+          <select id="explore-mode" aria-label="Explore orbit style">
+            <option value="high" selected>High Orbit</option>
+            <option value="trees">Through Trees (Low)</option>
+            <option value="street">Close Low Glide</option>
+            <option value="overhead">Overhead Zenith</option>
+          </select>
+        </label>
+
+        <label class="control-row compact-row">
           <span>Random scene objects <output id="random-count-val">60</output></span>
           <input type="range" id="random-count" min="1" max="60" step="1" value="60" />
         </label>

@@ -15,6 +15,7 @@ const DEFAULTS = {
   fogDensity: 0.014,
   newHeight: 2.8,
   randomSceneCount: 60,
+  exploreMode: "high",
   showForest: true,
   showGrid: false,
   cameraPos: new THREE.Vector3(11.5, 6.8, 13.5),
@@ -1752,11 +1753,72 @@ const forestGroup = new THREE.Group();
 forestGroup.name = "cone-forest";
 scene.add(forestGroup);
 
+function buildPathRibbonGeometry(curve, width, segments = 48) {
+  const positions = new Float32Array((segments + 1) * 2 * 3);
+  const uvs = new Float32Array((segments + 1) * 2 * 2);
+  const indices = [];
+  const pt = new THREE.Vector3();
+  const tan = new THREE.Vector3();
+  const perp = new THREE.Vector3();
+  const hw = width / 2;
+
+  for (let i = 0; i <= segments; i++) {
+    const t = i / segments;
+    curve.getPoint(t, pt);
+    curve.getTangent(t, tan);
+    perp.set(-tan.z, 0, tan.x).normalize();
+
+    const vIdx = i * 6;
+    positions[vIdx] = pt.x - perp.x * hw;
+    positions[vIdx + 1] = 0.016;
+    positions[vIdx + 2] = pt.z - perp.z * hw;
+
+    positions[vIdx + 3] = pt.x + perp.x * hw;
+    positions[vIdx + 4] = 0.016;
+    positions[vIdx + 5] = pt.z + perp.z * hw;
+
+    const uvIdx = i * 4;
+    uvs[uvIdx] = 0;
+    uvs[uvIdx + 1] = t;
+    uvs[uvIdx + 2] = 1;
+    uvs[uvIdx + 3] = t;
+
+    if (i < segments) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function isNearAnyPath(x, z, paths, margin = 1.45) {
+  for (const p of paths) {
+    const minDistSq = (p.width / 2 + margin) * (p.width / 2 + margin);
+    for (const sample of p.samples) {
+      const dx = x - sample.x;
+      const dz = z - sample.z;
+      if (dx * dx + dz * dz < minDistSq) return true;
+    }
+  }
+  return false;
+}
+
 function rebuildForest() {
   while (forestGroup.children.length > 0) {
     const child = forestGroup.children.pop();
-    if (child.geometry) child.geometry.dispose();
-    if (child.material) child.material.dispose();
+    child.traverse((node) => {
+      if (node.geometry) node.geometry.dispose();
+      if (node.material) node.material.dispose();
+    });
   }
 
   forestGroup.visible = state.showForest;
@@ -1776,7 +1838,7 @@ function rebuildForest() {
   }
   const outerRadius = innerRadius + 24;
 
-  // Create organic partial-grove clusters around ~75% of the horizon
+  // Create organic partial-grove clusters around the horizon
   const groveCount = 6;
   const groves = [];
   for (let i = 0; i < groveCount; i++) {
@@ -1786,10 +1848,116 @@ function rebuildForest() {
     });
   }
 
+  // Build 3–5 dimly lit winding paths radiating out from the city straight through the forest
+  const pathCount = randInt(3, 5);
+  const pathPalettes = [
+    { color: "#ffd89e", emissive: "#b8823c" }, // soft warm amber
+    { color: "#b6d4f2", emissive: "#4f739c" }, // faint moonlight blue
+    { color: "#ffe8c4", emissive: "#9e7d4f" }, // pale lantern cream
+    { color: "#9ee2d4", emissive: "#3b7f75" }, // subtle dim teal
+    { color: "#d6c4ff", emissive: "#655099" }, // quiet twilight violet
+  ];
+  const paths = [];
+  const lampGeo = new THREE.SphereGeometry(0.065, 8, 8);
+
+  for (let i = 0; i < pathCount; i++) {
+    // Steer paths right through the forest groves so they carve luminous clearings
+    const grove = groves[Math.floor((i / pathCount) * groveCount) % groveCount];
+    const baseAngle = grove.angle + randRange(-0.22, 0.22);
+    const width = randRange(1.05, 1.65);
+    const pts = [];
+    const startR = Math.max(6.5, innerRadius * 0.45);
+    const endR = outerRadius + 5.5;
+    const ctrlCount = 5;
+
+    for (let k = 0; k <= ctrlCount; k++) {
+      const f = k / ctrlCount;
+      const r = startR + f * (endR - startR);
+      const sway = k === 0 ? 0 : Math.sin(f * Math.PI * 1.8 + i * 1.7) * randRange(0.06, 0.14);
+      const a = baseAngle + sway;
+      pts.push(new THREE.Vector3(Math.cos(a) * r, 0, Math.sin(a) * r));
+    }
+
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const samples = curve.getPoints(40);
+    paths.push({ curve, width, samples });
+
+    const tint = pathPalettes[i % pathPalettes.length];
+    // Varied subtle brightness levels across paths (some barely visible, some gently glowing)
+    const dimLevel = randRange(0.14, 0.52);
+
+    const ribbonGeo = buildPathRibbonGeometry(curve, width, 48);
+    const ribbonMat = new THREE.MeshStandardMaterial({
+      color: "#3f4654",
+      emissive: tint.emissive,
+      emissiveIntensity: dimLevel,
+      roughness: 0.92,
+      metalness: 0.05,
+      transparent: true,
+      opacity: 0.65 + dimLevel * 0.35,
+      depthWrite: false,
+    });
+    const ribbonMesh = new THREE.Mesh(ribbonGeo, ribbonMat);
+    ribbonMesh.receiveShadow = true;
+    ribbonMesh.name = `forest-path-${i + 1}`;
+    forestGroup.add(ribbonMesh);
+
+    // Subtle edge marker lanterns + a couple of gentle low-range pools of light per path
+    const markerCount = 9;
+    const markerMat = new THREE.MeshBasicMaterial({
+      color: tint.color,
+      transparent: true,
+      opacity: Math.min(0.92, 0.32 + dimLevel * 1.15),
+    });
+
+    for (let m = 1; m <= markerCount; m++) {
+      const t = m / (markerCount + 0.5);
+      const p = curve.getPoint(t);
+      const tan = curve.getTangent(t);
+      const perpX = -tan.z;
+      const perpZ = tan.x;
+      const side = m % 2 === 0 ? 1 : -1;
+      const lx = p.x + perpX * side * (width * 0.52);
+      const lz = p.z + perpZ * side * (width * 0.52);
+
+      const dot = new THREE.Mesh(lampGeo, markerMat);
+      dot.position.set(lx, 0.14, lz);
+      forestGroup.add(dot);
+
+      // Soft halo dot for glow
+      const haloMat = new THREE.SpriteMaterial({
+        map: sharedGlowTexture,
+        color: tint.color,
+        transparent: true,
+        opacity: 0.18 + dimLevel * 0.58,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const halo = new THREE.Sprite(haloMat);
+      halo.position.set(lx, 0.16, lz);
+      const haloSize = 0.55 + dimLevel * 1.15;
+      halo.scale.set(haloSize, haloSize, 1);
+      forestGroup.add(halo);
+
+      // Add a couple of real dim local point lights along each path to illuminate nearby trees
+      if (m === 3 || m === 7) {
+        const pool = new THREE.PointLight(
+          tint.color,
+          2.5 + dimLevel * 9.5,
+          6.5 + dimLevel * 5.0,
+          2
+        );
+        pool.position.set(lx, 0.65, lz);
+        pool.castShadow = false;
+        forestGroup.add(pool);
+      }
+    }
+  }
+
   const treeTransforms = [];
   const maxTrees = 260;
   let attempts = 0;
-  while (treeTransforms.length < maxTrees && attempts < 1400) {
+  while (treeTransforms.length < maxTrees && attempts < 1600) {
     attempts++;
     const grove = pickRandom(groves);
     const angle = grove.angle + (Math.random() - 0.5) * 2 * grove.spread;
@@ -1798,9 +1966,10 @@ function rebuildForest() {
     const x = Math.cos(angle) * dist;
     const z = Math.sin(angle) * dist;
 
-    // Never overlap any object or hole footprint
+    // Never overlap any object, hole footprint, or forest path clearing
     const foot = { minX: x - 0.9, maxX: x + 0.9, minZ: z - 0.9, maxZ: z + 0.9 };
     if (overlapsAnyObject(foot)) continue;
+    if (isNearAnyPath(x, z, paths, 0.95)) continue;
 
     const height = randRange(2.1, 7.2);
     const radius = height * randRange(0.16, 0.26);
@@ -1868,6 +2037,7 @@ const ui = {
   autoExplore: document.getElementById("auto-explore"),
   toggleWalker: document.getElementById("toggle-walker"),
   toggleFpv: document.getElementById("toggle-fpv"),
+  exploreMode: document.getElementById("explore-mode"),
   hudHint: document.getElementById("hud-hint"),
   addTopStraight: document.getElementById("add-top-straight"),
   addTopLeft: document.getElementById("add-top-left"),
@@ -2244,6 +2414,7 @@ function syncAtmosphereOutputs() {
   ui.fogVal.textContent = state.fogDensity.toFixed(3);
   ui.showForest.checked = state.showForest;
   ui.showGrid.checked = state.showGrid;
+  if (ui.exploreMode) ui.exploreMode.value = state.exploreMode;
 }
 
 function applyAtmosphereState() {
@@ -2305,6 +2476,13 @@ function setAutoExplore(enabled) {
 ui.autoExplore.addEventListener("click", () => {
   cancelAutoCycle();
   setAutoExplore(!autoExplore);
+});
+ui.exploreMode.addEventListener("change", (e) => {
+  state.exploreMode = e.target.value;
+  if (!autoExplore) {
+    cancelAutoCycle();
+    setAutoExplore(true);
+  }
 });
 controls.addEventListener("start", () => {
   cancelAutoCycle();
@@ -4174,25 +4352,48 @@ function animate() {
 
   if (autoExplore) {
     exploreTime += dt;
-    exploreAngle += dt * 0.16;
+    let radius;
+    let height;
+    let targetX = exploreCenter.x + Math.sin(exploreTime * 0.19) * 1.6;
+    let targetY = exploreCenter.y + Math.sin(exploreTime * 0.23) * 0.6;
+    let targetZ = exploreCenter.z + Math.cos(exploreTime * 0.17) * 1.6;
 
-    // Gentle undulating radius, height, and look target for a cinematic drift
-    const radius = exploreBaseRadius * (0.9 + Math.sin(exploreTime * 0.27) * 0.22);
-    const height =
-      exploreCenter.y + 4.2 + Math.sin(exploreTime * 0.21 + 0.6) * 2.8 + Math.cos(exploreTime * 0.13) * 1.1;
+    if (state.exploreMode === "trees") {
+      // Lower sweeping orbit weaving through the outer cone forest looking inward at the city
+      exploreAngle += dt * 0.12;
+      radius = exploreBaseRadius * (1.28 + Math.sin(exploreTime * 0.23) * 0.24);
+      height = 2.0 + Math.sin(exploreTime * 0.29) * 0.9 + Math.cos(exploreTime * 0.17) * 0.45;
+      targetY = Math.max(2.0, exploreCenter.y + 1.1 + Math.sin(exploreTime * 0.2) * 0.7);
+    } else if (state.exploreMode === "street") {
+      // Close low glide skimming right past staircases, yellow windows, and glowing holes
+      exploreAngle += dt * 0.15;
+      radius = exploreBaseRadius * (0.58 + Math.sin(exploreTime * 0.31) * 0.18);
+      height = 1.65 + Math.sin(exploreTime * 0.34) * 0.75;
+      targetY = Math.max(1.2, exploreCenter.y * 0.7 + Math.sin(exploreTime * 0.22) * 0.5);
+    } else if (state.exploreMode === "overhead") {
+      // High zenith view framing the radial forest paths, groves, shadows, and holes
+      exploreAngle += dt * 0.11;
+      radius = exploreBaseRadius * (0.72 + Math.sin(exploreTime * 0.18) * 0.18);
+      height = exploreBaseRadius * 1.35 + Math.sin(exploreTime * 0.19) * 3.0;
+      targetX = exploreCenter.x + Math.sin(exploreTime * 0.15) * 1.2;
+      targetY = 0.5;
+      targetZ = exploreCenter.z + Math.cos(exploreTime * 0.14) * 1.2;
+    } else {
+      // Classic High Orbit
+      exploreAngle += dt * 0.16;
+      radius = exploreBaseRadius * (0.9 + Math.sin(exploreTime * 0.27) * 0.22);
+      height =
+        exploreCenter.y + 4.2 + Math.sin(exploreTime * 0.21 + 0.6) * 2.8 + Math.cos(exploreTime * 0.13) * 1.1;
+    }
 
     exploreDesiredPos.set(
       exploreCenter.x + Math.sin(exploreAngle) * radius,
-      Math.max(1.8, height),
+      Math.max(1.2, height),
       exploreCenter.z + Math.cos(exploreAngle) * radius
     );
-    exploreDesiredTarget.set(
-      exploreCenter.x + Math.sin(exploreTime * 0.19) * 1.6,
-      exploreCenter.y + Math.sin(exploreTime * 0.23) * 0.6,
-      exploreCenter.z + Math.cos(exploreTime * 0.17) * 1.6
-    );
+    exploreDesiredTarget.set(targetX, targetY, targetZ);
 
-    const smooth = 1 - Math.exp(-dt * 2.2);
+    const smooth = 1 - Math.exp(-dt * 2.0);
     camera.position.lerp(exploreDesiredPos, smooth);
     controls.target.lerp(exploreDesiredTarget, smooth);
   }
