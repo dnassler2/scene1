@@ -2541,6 +2541,91 @@ function rebuildGroundMarkings() {
     lines.renderOrder = 2;
     markingsGroup.add(lines);
   }
+
+  // 5. Decorative triangular geometric motifs tucked into open, unoccupied ground sections
+  const motifRand = createSeededRand(staircases.length * 197 + 421);
+  const motifLinePts = [];
+  const placedMotifs = [];
+  const maxMotifs = 8;
+
+  const pushTri = (cx, cz, radius, rot, yLevel, mat) => {
+    const pts = [];
+    for (let i = 0; i < 3; i++) {
+      const a = rot + (i / 3) * Math.PI * 2;
+      pts.push([cx + Math.cos(a) * radius, cz + Math.sin(a) * radius]);
+    }
+    addFlatPoly(pts, yLevel, mat);
+    return pts;
+  };
+
+  const pushTriOutline = (pts, yLevel) => {
+    for (let i = 0; i < 3; i++) {
+      const p0 = pts[i];
+      const p1 = pts[(i + 1) % 3];
+      motifLinePts.push(p0[0], yLevel, p0[1], p1[0], yLevel, p1[1]);
+    }
+  };
+
+  const motifMatA = makePadMat("#4e5c6e", 0.3, 0.94);  // muted slate-blue
+  const motifMatB = makePadMat("#7d6f5a", 0.28, 0.93); // soft warm taupe
+  const motifMatC = makePadMat("#3f544f", 0.3, 0.94);  // quiet pine-slate
+
+  for (let attempt = 0; attempt < 90 && placedMotifs.length < maxMotifs; attempt++) {
+    const a = motifRand() * Math.PI * 2;
+    const r = 4.6 + motifRand() * (cityExtent - 2.2);
+    const mx = Math.cos(a) * r;
+    const mz = Math.sin(a) * r;
+
+    // Keep clear of the main cardinal corridors
+    if (Math.abs(mx) < 2.2 || Math.abs(mz) < 2.2) continue;
+    // Keep clear of every structure and hole with generous open concrete margin
+    const foot = { minX: mx - 2.1, maxX: mx + 2.1, minZ: mz - 2.1, maxZ: mz + 2.1 };
+    if (overlapsAnyObject(foot)) continue;
+    // Keep motifs spaced apart so empty areas stay calm and intentional
+    if (placedMotifs.some((p) => Math.hypot(p.x - mx, p.z - mz) < 4.8)) continue;
+
+    placedMotifs.push({ x: mx, z: mz });
+    const size = 1.15 + motifRand() * 0.7;
+    const rot = motifRand() * Math.PI * 2;
+    const style = placedMotifs.length % 3;
+
+    if (style === 0) {
+      // Nested alternating rotated triangles
+      const outer = pushTri(mx, mz, size, rot, 0.008, motifMatA);
+      pushTriOutline(outer, 0.0145);
+      const mid = pushTri(mx, mz, size * 0.64, rot + Math.PI, 0.009, motifMatB);
+      pushTriOutline(mid, 0.0145);
+      pushTri(mx, mz, size * 0.3, rot, 0.01, motifMatC);
+    } else if (style === 1) {
+      // Subdivided mosaic triangle (outer + 3 corner sub-triangles)
+      const outer = pushTri(mx, mz, size, rot, 0.008, motifMatB);
+      pushTriOutline(outer, 0.0145);
+      const m01 = [(outer[0][0] + outer[1][0]) / 2, (outer[0][1] + outer[1][1]) / 2];
+      const m12 = [(outer[1][0] + outer[2][0]) / 2, (outer[1][1] + outer[2][1]) / 2];
+      const m20 = [(outer[2][0] + outer[0][0]) / 2, (outer[2][1] + outer[0][1]) / 2];
+      addFlatPoly([outer[0], m01, m20], 0.0095, motifMatA);
+      addFlatPoly([m01, outer[1], m12], 0.0095, motifMatC);
+      addFlatPoly([m20, m12, outer[2]], 0.0095, motifMatA);
+      pushTriOutline([m01, m12, m20], 0.0145);
+    } else {
+      // Three slender triangles radiating in a crisp geometric pinwheel
+      for (let k = 0; k < 3; k++) {
+        const ka = rot + (k / 3) * Math.PI * 2;
+        const tx = mx + Math.cos(ka) * (size * 0.48);
+        const tz = mz + Math.sin(ka) * (size * 0.48);
+        const tri = pushTri(tx, tz, size * 0.46, ka, 0.009, k === 1 ? motifMatB : motifMatC);
+        pushTriOutline(tri, 0.0145);
+      }
+    }
+  }
+
+  if (motifLinePts.length > 0) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(motifLinePts, 3));
+    const lines = new THREE.LineSegments(geo, makeLineMat("#d6c299", 0.3));
+    lines.renderOrder = 2;
+    markingsGroup.add(lines);
+  }
 }
 
 const forestGroup = new THREE.Group();
