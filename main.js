@@ -50,8 +50,10 @@ const exploreCenter = new THREE.Vector3(0, 1.8, 0);
 const exploreDesiredPos = new THREE.Vector3();
 const exploreDesiredTarget = new THREE.Vector3();
 
-// Automatic 30s showcase cycle (Explore <-> Walker until user acts)
+// Automatic 30s showcase cycle (Explore orbit styles <-> Walker until user acts)
 const AUTO_CYCLE_SECONDS = 30;
+const EXPLORE_CYCLE_ORDER = ["high", "trees", "street", "overhead"];
+let exploreCycleIndex = 0;
 let autoCycleEnabled = false;
 let autoCycleTimer = 0;
 
@@ -2179,6 +2181,9 @@ function cancelAutoCycle() {
 function startShowcaseCycle() {
   autoCycleEnabled = true;
   autoCycleTimer = 0;
+  exploreCycleIndex = 0;
+  state.exploreMode = EXPLORE_CYCLE_ORDER[exploreCycleIndex];
+  if (ui.exploreMode) ui.exploreMode.value = state.exploreMode;
   setWalkerActive(false);
   setAutoExplore(true);
 }
@@ -4344,7 +4349,10 @@ function animate() {
       if (autoExplore) {
         setWalkerActive(true);
       } else {
-        // Keep the walker active and walking so it remains visible from the global Explore camera
+        // Advance to the next orbit style while keeping the walker strolling below
+        exploreCycleIndex = (exploreCycleIndex + 1) % EXPLORE_CYCLE_ORDER.length;
+        state.exploreMode = EXPLORE_CYCLE_ORDER[exploreCycleIndex];
+        if (ui.exploreMode) ui.exploreMode.value = state.exploreMode;
         setAutoExplore(true);
       }
     }
