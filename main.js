@@ -2434,6 +2434,113 @@ function rebuildGroundMarkings() {
     lines.renderOrder = 2;
     markingsGroup.add(lines);
   }
+
+  // 4. Subtle light-emanating path markings radiating from lit buildings outward to the city edge
+  const litBuildings = staircases
+    .filter((s) => (s.type === "block" && (s.windowCount ?? 0) > 0) || (s.type === "pyramid" && s.baseY < 0.25))
+    .slice(0, 10);
+
+  const glowStripWarmMat = new THREE.MeshStandardMaterial({
+    color: "#6e614e",
+    emissive: "#c99a4a",
+    emissiveIntensity: 0.28,
+    roughness: 0.9,
+    metalness: 0.04,
+    transparent: true,
+    opacity: 0.3,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+    stencilWrite: true,
+    stencilRef: 1,
+    stencilFunc: THREE.NotEqualStencilFunc,
+    stencilZPass: THREE.KeepStencilOp,
+  });
+
+  const glowStripCoolMat = glowStripWarmMat.clone();
+  glowStripCoolMat.color.set("#4e5b6e");
+  glowStripCoolMat.emissive.set("#6f99c7");
+  glowStripCoolMat.emissiveIntensity = 0.22;
+  glowStripCoolMat.opacity = 0.25;
+
+  const edgeLinePts = [];
+  for (let bi = 0; bi < litBuildings.length; bi++) {
+    const b = litBuildings[bi];
+    const depth = getStairTotalDepth(b);
+    const rad = THREE.MathUtils.degToRad(b.rotDeg);
+    const bx = b.x + (-depth / 2) * Math.sin(rad);
+    const bz = b.z + (-depth / 2) * Math.cos(rad);
+    const distFromCenter = Math.hypot(bx, bz);
+    if (distFromCenter < 1.2) continue;
+
+    // Direction pointing outward from city center with gentle organic meandering curve
+    const baseAngle = Math.atan2(bz, bx);
+    const startDist = distFromCenter + Math.max(b.width, depth) * 0.52;
+    const endDist = outerE + 2.4;
+    if (endDist - startDist < 1.5) continue;
+
+    const rand = createSeededRand((b.windowSeed ?? b.id * 97) + 911);
+    const swayAmp = 0.14 + rand() * 0.22;
+    const swayFreq = 1.4 + rand() * 1.1;
+    const phase = rand() * Math.PI * 2;
+    const dirSign = bi % 2 === 0 ? 1 : -1;
+
+    const pts = [];
+    const ctrlCount = 5;
+    for (let k = 0; k <= ctrlCount; k++) {
+      const f = k / ctrlCount;
+      const r = startDist + f * (endDist - startDist);
+      const sway = k === 0 ? 0 : Math.sin(f * Math.PI * swayFreq + phase) * swayAmp * f * dirSign;
+      const a = baseAngle + sway;
+      pts.push(new THREE.Vector3(Math.cos(a) * r, 0, Math.sin(a) * r));
+    }
+
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const stripW = b.type === "block" ? 0.42 : 0.32;
+    const mat = b.type === "block" ? glowStripWarmMat : glowStripCoolMat;
+
+    const ribbonGeo = buildPathRibbonGeometry(curve, stripW, 32);
+    ribbonGeo.translate(0, -0.0045, 0); // sit cleanly at y = 0.0115
+    const ribbonMesh = new THREE.Mesh(ribbonGeo, mat);
+    ribbonMesh.receiveShadow = true;
+    ribbonMesh.renderOrder = 2;
+    markingsGroup.add(ribbonMesh);
+
+    // Subtle hairline shoulder borders curving smoothly along both sides of the path
+    const segs = 28;
+    const halfEdge = stripW * 0.56;
+    const pPrev = new THREE.Vector3();
+    const pCur = new THREE.Vector3();
+    const tan = new THREE.Vector3();
+    for (let s = 0; s < segs; s++) {
+      const t0 = s / segs;
+      const t1 = (s + 1) / segs;
+      curve.getPoint(t0, pPrev);
+      curve.getPoint(t1, pCur);
+      curve.getTangent(t0, tan);
+      const px0 = -tan.z * halfEdge;
+      const pz0 = tan.x * halfEdge;
+      curve.getTangent(t1, tan);
+      const px1 = -tan.z * halfEdge;
+      const pz1 = tan.x * halfEdge;
+
+      edgeLinePts.push(
+        pPrev.x + px0, 0.014, pPrev.z + pz0,
+        pCur.x + px1, 0.014, pCur.z + pz1,
+        pPrev.x - px0, 0.014, pPrev.z - pz0,
+        pCur.x - px1, 0.014, pCur.z - pz1
+      );
+    }
+  }
+
+  if (edgeLinePts.length > 0) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(edgeLinePts, 3));
+    const lines = new THREE.LineSegments(geo, makeLineMat("#d6b982", 0.2));
+    lines.renderOrder = 2;
+    markingsGroup.add(lines);
+  }
 }
 
 const forestGroup = new THREE.Group();
