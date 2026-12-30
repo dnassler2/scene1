@@ -16,6 +16,7 @@ const DEFAULTS = {
   newHeight: 2.8,
   randomSceneCount: 60,
   exploreMode: "high",
+  showMarkings: true,
   showForest: true,
   showGrid: false,
   cameraPos: new THREE.Vector3(11.5, 6.8, 13.5),
@@ -1498,6 +1499,7 @@ function generateRandomScene(recordUndo = true) {
   );
   controls.target.set(0, heroHeight * 0.45, 0);
   controls.update();
+  rebuildGroundMarkings();
   rebuildForest();
   startShowcaseCycle();
   exploreAngle = camAngle;
@@ -1749,6 +1751,167 @@ function resetStaircases() {
     landing: DEFAULT_STAIR_LANDING,
     solidBase: true,
   });
+}
+
+const markingsGroup = new THREE.Group();
+markingsGroup.name = "ground-markings";
+scene.add(markingsGroup);
+
+function rebuildGroundMarkings() {
+  while (markingsGroup.children.length > 0) {
+    const child = markingsGroup.children.pop();
+    child.traverse((node) => {
+      if (node.geometry) node.geometry.dispose();
+      if (node.material) node.material.dispose();
+    });
+  }
+
+  markingsGroup.visible = state.showMarkings;
+  if (!state.showMarkings) return;
+
+  const y = 0.012;
+  const linePts = [];
+  const accentPts = [];
+
+  const pushSeg = (arr, x1, z1, x2, z2) => {
+    arr.push(x1, y, z1, x2, y, z2);
+  };
+
+  // Compute city extent for concentric architectural rings & cardinal axes
+  let cityRadius = 15;
+  if (staircases.length > 0) {
+    const box = new THREE.Box3().setFromObject(staircasesRoot);
+    if (!box.isEmpty()) {
+      const rx = Math.max(Math.abs(box.min.x), Math.abs(box.max.x));
+      const rz = Math.max(Math.abs(box.min.z), Math.abs(box.max.z));
+      cityRadius = Math.max(10, Math.hypot(rx, rz) * 0.78 + 2.0);
+    }
+  }
+
+  // 1. Concentric plaza & city perimeter rings (dashed outer, subtle solid inner)
+  const addRing = (arr, radius, segs, dashed = false) => {
+    for (let i = 0; i < segs; i++) {
+      if (dashed && i % 2 === 1) continue;
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = ((i + 1) / segs) * Math.PI * 2;
+      pushSeg(
+        arr,
+        Math.cos(a0) * radius,
+        Math.sin(a0) * radius,
+        Math.cos(a1) * radius,
+        Math.sin(a1) * radius
+      );
+    }
+  };
+
+  addRing(linePts, Math.max(5.5, cityRadius * 0.36), 64, false);
+  addRing(linePts, Math.max(9.5, cityRadius * 0.68), 80, true);
+  addRing(accentPts, cityRadius, 96, false);
+  addRing(linePts, cityRadius + 1.1, 96, true);
+
+  // 2. Cardinal road/axis bands radiating across the city floor
+  const axisLen = cityRadius + 2.5;
+  const roadHalfW = 0.72;
+  const cardinalDirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  for (const [dx, dz] of cardinalDirs) {
+    const px = -dz * roadHalfW;
+    const pz = dx * roadHalfW;
+    const startR = 3.2;
+    // Twin shoulder lines
+    pushSeg(linePts, dx * startR + px, dz * startR + pz, dx * axisLen + px, dz * axisLen + pz);
+    pushSeg(linePts, dx * startR - px, dz * startR - pz, dx * axisLen - px, dz * axisLen - pz);
+    // Dashed center lane
+    for (let r = startR; r < axisLen - 0.8; r += 1.5) {
+      pushSeg(accentPts, dx * r, dz * r, dx * (r + 0.75), dz * (r + 0.75));
+    }
+  }
+
+  // 3. Per-structure setback borders, corner ticks & stair approach stripes
+  const pushLocalSeg = (arr, item, lx1, lz1, lx2, lz2) => {
+    const rad = THREE.MathUtils.degToRad(item.rotDeg);
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const x1 = item.x + lx1 * cos + lz1 * sin;
+    const z1 = item.z - lx1 * sin + lz1 * cos;
+    const x2 = item.x + lx2 * cos + lz2 * sin;
+    const z2 = item.z - lx2 * sin + lz2 * cos;
+    pushSeg(arr, x1, z1, x2, z2);
+  };
+
+  for (const s of staircases) {
+    // Only frame grounded structures & floor holes
+    if (s.baseY > 0.25 && !isHoleType(s.type)) continue;
+
+    const hw = s.width / 2;
+    const depth = getStairTotalDepth(s);
+    const pad = isHoleType(s.type) ? 0.42 : s.type === "stair" ? 0.32 : 0.52;
+    const x0 = -hw - pad;
+    const x1 = hw + pad;
+    const z0 = pad;
+    const z1 = -depth - pad;
+    const targetArr = isHoleType(s.type) || s.type === "pyramid" ? accentPts : linePts;
+
+    // Outer perimeter border
+    pushLocalSeg(targetArr, s, x0, z0, x1, z0);
+    pushLocalSeg(targetArr, s, x1, z0, x1, z1);
+    pushLocalSeg(targetArr, s, x1, z1, x0, z1);
+    pushLocalSeg(targetArr, s, x0, z1, x0, z0);
+
+    // Subtle architectural corner tick marks
+    const tick = 0.28;
+    const corners = [
+      [x0, z0, -1, 1],
+      [x1, z0, 1, 1],
+      [x1, z1, 1, -1],
+      [x0, z1, -1, -1],
+    ];
+    for (const [cx, cz, sx, sz] of corners) {
+      pushLocalSeg(accentPts, s, cx, cz, cx + sx * tick, cz);
+      pushLocalSeg(accentPts, s, cx, cz, cx, cz + sz * tick);
+    }
+
+    // Approach threshold stripes in front of grounded staircases
+    if (s.type === "stair") {
+      for (let k = 1; k <= 3; k++) {
+        const az = pad + k * 0.48;
+        pushLocalSeg(accentPts, s, -hw * 0.72, az, hw * 0.72, az);
+      }
+    }
+  }
+
+  // Respect hole stencil mask so markings never float across recessed pit openings
+  const makeLineMat = (color, opacity) =>
+    new THREE.LineBasicMaterial({
+      color,
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      stencilWrite: true,
+      stencilRef: 1,
+      stencilFunc: THREE.NotEqualStencilFunc,
+      stencilZPass: THREE.KeepStencilOp,
+    });
+
+  if (linePts.length > 0) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(linePts, 3));
+    const lines = new THREE.LineSegments(geo, makeLineMat("#8896b0", 0.34));
+    lines.renderOrder = 2;
+    markingsGroup.add(lines);
+  }
+
+  if (accentPts.length > 0) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(accentPts, 3));
+    const lines = new THREE.LineSegments(geo, makeLineMat("#d6b982", 0.42));
+    lines.renderOrder = 2;
+    markingsGroup.add(lines);
+  }
 }
 
 const forestGroup = new THREE.Group();
@@ -2112,6 +2275,7 @@ const ui = {
   starVal: document.getElementById("star-val"),
   fogDensity: document.getElementById("fog-density"),
   fogVal: document.getElementById("fog-val"),
+  showMarkings: document.getElementById("show-markings"),
   showForest: document.getElementById("show-forest"),
   showGrid: document.getElementById("show-grid"),
   saveScene: document.getElementById("save-scene"),
@@ -2417,6 +2581,7 @@ function syncAtmosphereOutputs() {
   ui.starVal.textContent = state.starBrightness.toFixed(2);
   ui.fogDensity.value = state.fogDensity;
   ui.fogVal.textContent = state.fogDensity.toFixed(3);
+  ui.showMarkings.checked = state.showMarkings;
   ui.showForest.checked = state.showForest;
   ui.showGrid.checked = state.showGrid;
   if (ui.exploreMode) ui.exploreMode.value = state.exploreMode;
@@ -2425,6 +2590,7 @@ function syncAtmosphereOutputs() {
 function applyAtmosphereState() {
   hemiLight.intensity = state.ambientIntensity;
   scene.fog.density = state.fogDensity;
+  markingsGroup.visible = state.showMarkings;
   forestGroup.visible = state.showForest;
   gridHelper.visible = state.showGrid;
   syncAtmosphereOutputs();
@@ -3889,6 +4055,13 @@ ui.fogDensity.addEventListener("input", (e) => {
   state.fogDensity = Number(e.target.value);
   applyAtmosphereState();
 });
+ui.showMarkings.addEventListener("change", (e) => {
+  state.showMarkings = e.target.checked;
+  if (state.showMarkings) {
+    rebuildGroundMarkings();
+  }
+  applyAtmosphereState();
+});
 ui.showForest.addEventListener("change", (e) => {
   state.showForest = e.target.checked;
   if (state.showForest && forestGroup.children.length === 0) {
@@ -4275,6 +4448,7 @@ function endDrag() {
   if (draggingItem) {
     draggingItem = null;
     walkerNavDirty = true;
+    if (state.showMarkings) rebuildGroundMarkings();
     controls.enabled = true;
     renderer.domElement.style.cursor = "grab";
   }
