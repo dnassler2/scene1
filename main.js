@@ -2158,122 +2158,24 @@ function rebuildGroundMarkings() {
   markingsGroup.visible = state.showMarkings;
   if (!state.showMarkings) return;
 
-  const y = 0.012;
-  const linePts = [];
-  const accentPts = [];
+  // Respect hole stencil mask so paved inlays & markings never float over recessed pits
+  const makePadMat = (color, opacity, roughness = 0.92) =>
+    new THREE.MeshStandardMaterial({
+      color,
+      roughness,
+      metalness: 0.04,
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      stencilWrite: true,
+      stencilRef: 1,
+      stencilFunc: THREE.NotEqualStencilFunc,
+      stencilZPass: THREE.KeepStencilOp,
+    });
 
-  const pushSeg = (arr, x1, z1, x2, z2) => {
-    arr.push(x1, y, z1, x2, y, z2);
-  };
-
-  // Compute city extent for concentric architectural rings & cardinal axes
-  let cityRadius = 15;
-  if (staircases.length > 0) {
-    const box = new THREE.Box3().setFromObject(staircasesRoot);
-    if (!box.isEmpty()) {
-      const rx = Math.max(Math.abs(box.min.x), Math.abs(box.max.x));
-      const rz = Math.max(Math.abs(box.min.z), Math.abs(box.max.z));
-      cityRadius = Math.max(10, Math.hypot(rx, rz) * 0.78 + 2.0);
-    }
-  }
-
-  // 1. Concentric plaza & city perimeter rings (dashed outer, subtle solid inner)
-  const addRing = (arr, radius, segs, dashed = false) => {
-    for (let i = 0; i < segs; i++) {
-      if (dashed && i % 2 === 1) continue;
-      const a0 = (i / segs) * Math.PI * 2;
-      const a1 = ((i + 1) / segs) * Math.PI * 2;
-      pushSeg(
-        arr,
-        Math.cos(a0) * radius,
-        Math.sin(a0) * radius,
-        Math.cos(a1) * radius,
-        Math.sin(a1) * radius
-      );
-    }
-  };
-
-  addRing(linePts, Math.max(5.5, cityRadius * 0.36), 64, false);
-  addRing(linePts, Math.max(9.5, cityRadius * 0.68), 80, true);
-  addRing(accentPts, cityRadius, 96, false);
-  addRing(linePts, cityRadius + 1.1, 96, true);
-
-  // 2. Cardinal road/axis bands radiating across the city floor
-  const axisLen = cityRadius + 2.5;
-  const roadHalfW = 0.72;
-  const cardinalDirs = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-  ];
-  for (const [dx, dz] of cardinalDirs) {
-    const px = -dz * roadHalfW;
-    const pz = dx * roadHalfW;
-    const startR = 3.2;
-    // Twin shoulder lines
-    pushSeg(linePts, dx * startR + px, dz * startR + pz, dx * axisLen + px, dz * axisLen + pz);
-    pushSeg(linePts, dx * startR - px, dz * startR - pz, dx * axisLen - px, dz * axisLen - pz);
-    // Dashed center lane
-    for (let r = startR; r < axisLen - 0.8; r += 1.5) {
-      pushSeg(accentPts, dx * r, dz * r, dx * (r + 0.75), dz * (r + 0.75));
-    }
-  }
-
-  // 3. Per-structure setback borders, corner ticks & stair approach stripes
-  const pushLocalSeg = (arr, item, lx1, lz1, lx2, lz2) => {
-    const rad = THREE.MathUtils.degToRad(item.rotDeg);
-    const cos = Math.cos(rad);
-    const sin = Math.sin(rad);
-    const x1 = item.x + lx1 * cos + lz1 * sin;
-    const z1 = item.z - lx1 * sin + lz1 * cos;
-    const x2 = item.x + lx2 * cos + lz2 * sin;
-    const z2 = item.z - lx2 * sin + lz2 * cos;
-    pushSeg(arr, x1, z1, x2, z2);
-  };
-
-  for (const s of staircases) {
-    // Only frame grounded structures & floor holes
-    if (s.baseY > 0.25 && !isHoleType(s.type)) continue;
-
-    const hw = s.width / 2;
-    const depth = getStairTotalDepth(s);
-    const pad = isHoleType(s.type) ? 0.42 : s.type === "stair" ? 0.32 : 0.52;
-    const x0 = -hw - pad;
-    const x1 = hw + pad;
-    const z0 = pad;
-    const z1 = -depth - pad;
-    const targetArr = isHoleType(s.type) || s.type === "pyramid" ? accentPts : linePts;
-
-    // Outer perimeter border
-    pushLocalSeg(targetArr, s, x0, z0, x1, z0);
-    pushLocalSeg(targetArr, s, x1, z0, x1, z1);
-    pushLocalSeg(targetArr, s, x1, z1, x0, z1);
-    pushLocalSeg(targetArr, s, x0, z1, x0, z0);
-
-    // Subtle architectural corner tick marks
-    const tick = 0.28;
-    const corners = [
-      [x0, z0, -1, 1],
-      [x1, z0, 1, 1],
-      [x1, z1, 1, -1],
-      [x0, z1, -1, -1],
-    ];
-    for (const [cx, cz, sx, sz] of corners) {
-      pushLocalSeg(accentPts, s, cx, cz, cx + sx * tick, cz);
-      pushLocalSeg(accentPts, s, cx, cz, cx, cz + sz * tick);
-    }
-
-    // Approach threshold stripes in front of grounded staircases
-    if (s.type === "stair") {
-      for (let k = 1; k <= 3; k++) {
-        const az = pad + k * 0.48;
-        pushLocalSeg(accentPts, s, -hw * 0.72, az, hw * 0.72, az);
-      }
-    }
-  }
-
-  // Respect hole stencil mask so markings never float across recessed pit openings
   const makeLineMat = (color, opacity) =>
     new THREE.LineBasicMaterial({
       color,
@@ -2286,18 +2188,249 @@ function rebuildGroundMarkings() {
       stencilZPass: THREE.KeepStencilOp,
     });
 
-  if (linePts.length > 0) {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(linePts, 3));
-    const lines = new THREE.LineSegments(geo, makeLineMat("#8896b0", 0.34));
-    lines.renderOrder = 2;
-    markingsGroup.add(lines);
+  const addFlatRect = (w, d, x, z, y, rotDeg, mat) => {
+    const geo = new THREE.PlaneGeometry(w, d);
+    geo.rotateX(-Math.PI / 2);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(x, y, z);
+    mesh.rotation.y = THREE.MathUtils.degToRad(rotDeg);
+    mesh.receiveShadow = true;
+    mesh.renderOrder = 2;
+    markingsGroup.add(mesh);
+  };
+
+  const addFlatPoly = (pointsXZ, y, mat) => {
+    const shape = new THREE.Shape();
+    shape.moveTo(pointsXZ[0][0], -pointsXZ[0][1]);
+    for (let i = 1; i < pointsXZ.length; i++) {
+      shape.lineTo(pointsXZ[i][0], -pointsXZ[i][1]);
+    }
+    shape.closePath();
+    const geo = new THREE.ShapeGeometry(shape);
+    geo.rotateX(-Math.PI / 2);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.y = y;
+    mesh.receiveShadow = true;
+    mesh.renderOrder = 2;
+    markingsGroup.add(mesh);
+  };
+
+  // Compute city extent from placed objects
+  let cityExtent = 16;
+  if (staircases.length > 0) {
+    const box = new THREE.Box3().setFromObject(staircasesRoot);
+    if (!box.isEmpty()) {
+      const rx = Math.max(Math.abs(box.min.x), Math.abs(box.max.x));
+      const rz = Math.max(Math.abs(box.min.z), Math.abs(box.max.z));
+      cityExtent = Math.max(11, Math.max(rx, rz) + 2.5);
+    }
+  }
+
+  // Materials for calm architectural tonal zoning (straight & diagonal geometry only)
+  const courtMat = makePadMat("#4f5868", 0.36, 0.94);     // lighter central diamond court
+  const taupeMat = makePadMat("#695f52", 0.3, 0.93);      // warm muted stone inlay
+  const slateBlueMat = makePadMat("#364152", 0.34, 0.95); // cool blue-slate diagonal wedges
+  const deepSlateMat = makePadMat("#2a313d", 0.4, 0.95);  // darker charcoal outer triangles
+  const roadMat = makePadMat("#232832", 0.62, 0.9);       // dark slate paved boulevard
+  const curbMat = makePadMat("#9aa6bc", 0.24, 0.88);      // soft light concrete curb band
+  const dashMat = makePadMat("#d6c299", 0.38, 0.85);      // muted warm accent bars
+  const blockPadMat = makePadMat("#2e3542", 0.5, 0.94);   // grounded plinth pad for blocks/towers
+  const warmPadMat = makePadMat("#6e6558", 0.36, 0.92);   // warm stone court for pyramids/stairs
+  const holeApronMat = makePadMat("#1c212b", 0.58, 0.92); // dark frame around illuminated holes
+
+  // 1. Creative geometric paving: rotated diamond plaza + stepped diagonal wedges & chevrons
+  const innerD = Math.min(9.5, Math.max(5.5, cityExtent * 0.42));
+  const midD = innerD * 1.55;
+  const outerE = Math.max(12, cityExtent * 1.02);
+
+  // Outer chamfered square backing (straight + 45° corners)
+  const ch = outerE * 0.42;
+  addFlatPoly(
+    [
+      [-outerE + ch, -outerE],
+      [outerE - ch, -outerE],
+      [outerE, -outerE + ch],
+      [outerE, outerE - ch],
+      [outerE - ch, outerE],
+      [-outerE + ch, outerE],
+      [-outerE, outerE - ch],
+      [-outerE, -outerE + ch],
+    ],
+    0.004,
+    deepSlateMat
+  );
+
+  // Four symmetrical diagonal triangular wedges radiating into each quadrant
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      // Cool blue-slate diagonal triangle tucked between cardinal & 45° axes
+      addFlatPoly(
+        [
+          [sx * 2.2, sz * 2.2],
+          [sx * (outerE * 0.86), sz * 2.2],
+          [sx * 2.2, sz * (outerE * 0.86)],
+        ],
+        0.005,
+        slateBlueMat
+      );
+
+      // Warm stone trapezoidal shard cutting across each diagonal quadrant
+      const a = outerE * 0.34;
+      const b = outerE * 0.54;
+      const c = outerE * 0.78;
+      addFlatPoly(
+        [
+          [sx * a, sz * b],
+          [sx * b, sz * a],
+          [sx * c, sz * (a * 1.38)],
+          [sx * (a * 1.38), sz * c],
+        ],
+        0.006,
+        taupeMat
+      );
+
+      // Crisp diagonal chevron stripe accent in each outer corner
+      addFlatRect(2.8, 0.24, sx * (outerE * 0.68), sz * (outerE * 0.68), 0.007, sx * sz > 0 ? -45 : 45, dashMat);
+      addFlatRect(1.8, 0.16, sx * (outerE * 0.76), sz * (outerE * 0.76), 0.007, sx * sz > 0 ? -45 : 45, curbMat);
+    }
+  }
+
+  // Nested central 45° diamond court (two layered tonal diamonds)
+  addFlatRect(midD, midD, 0, 0, 0.007, 45, taupeMat);
+  addFlatRect(innerD, innerD, 0, 0, 0.008, 45, courtMat);
+
+  // 2. Varied-width cardinal & diagonal paths with distinct surface tones (no dashed road stripes)
+  const transitMat = makePadMat("#232832", 0.62, 0.9);     // narrow dark slate corridor
+  const walkwayWarmMat = makePadMat("#75624e", 0.48, 0.92); // muted warm sandstone walkway
+  const walkwaySageMat = makePadMat("#4b5d56", 0.44, 0.92); // quiet sage-stone walkway
+  const walkwayBlueMat = makePadMat("#4a586e", 0.44, 0.92); // cool blue-grey stone walkway
+
+  const roadLen = cityExtent * 2 + 4;
+  // North-South: slightly narrower slate corridor; East-West: wider warm-stone avenue
+  addFlatRect(1.15, roadLen, 0, 0, 0.009, 0, transitMat);
+  addFlatRect(roadLen, 1.85, 0, 0, 0.009, 0, walkwayWarmMat);
+
+  // Subtle curb edges along the two main axes
+  const curbW = 0.09;
+  for (const side of [-1, 1]) {
+    addFlatRect(curbW, roadLen, side * (0.575 + curbW / 2), 0, 0.011, 0, curbMat);
+    addFlatRect(roadLen, curbW, 0, side * (0.925 + curbW / 2), 0.011, 0, curbMat);
+  }
+
+  // Narrow diagonal walkway connectors in distinct cool/sage tones
+  const diagLen = outerE * 1.65;
+  addFlatRect(0.62, diagLen, 0, 0, 0.0085, 45, walkwayBlueMat);
+  addFlatRect(0.48, diagLen, 0, 0, 0.0085, -45, walkwaySageMat);
+
+  // 2b. Meandering curved walkways sweeping softly across the city quadrants
+  const curveSpecs = [
+    {
+      pts: [
+        [-outerE * 0.72, -outerE * 0.25],
+        [-outerE * 0.36, -outerE * 0.42],
+        [0, -outerE * 0.28],
+        [outerE * 0.35, -outerE * 0.48],
+        [outerE * 0.75, -outerE * 0.18],
+      ],
+      width: 0.68,
+      mat: walkwayWarmMat,
+    },
+    {
+      pts: [
+        [-outerE * 0.65, outerE * 0.3],
+        [-outerE * 0.28, outerE * 0.46],
+        [outerE * 0.1, outerE * 0.26],
+        [outerE * 0.42, outerE * 0.5],
+        [outerE * 0.72, outerE * 0.24],
+      ],
+      width: 0.56,
+      mat: walkwaySageMat,
+    },
+    {
+      pts: [
+        [-outerE * 0.24, -outerE * 0.74],
+        [-outerE * 0.42, -outerE * 0.25],
+        [-outerE * 0.22, outerE * 0.18],
+        [-outerE * 0.38, outerE * 0.68],
+      ],
+      width: 0.5,
+      mat: walkwayBlueMat,
+    },
+    {
+      pts: [
+        [outerE * 0.28, -outerE * 0.7],
+        [outerE * 0.45, -outerE * 0.2],
+        [outerE * 0.24, outerE * 0.22],
+        [outerE * 0.4, outerE * 0.7],
+      ],
+      width: 0.58,
+      mat: walkwayWarmMat,
+    },
+  ];
+
+  for (const spec of curveSpecs) {
+    const curve = new THREE.CatmullRomCurve3(
+      spec.pts.map(([px, pz]) => new THREE.Vector3(px, 0, pz))
+    );
+    const ribbonGeo = buildPathRibbonGeometry(curve, spec.width, 44);
+    ribbonGeo.translate(0, -0.006, 0); // sit cleanly at y = 0.010
+    const ribbonMesh = new THREE.Mesh(ribbonGeo, spec.mat);
+    ribbonMesh.receiveShadow = true;
+    ribbonMesh.renderOrder = 2;
+    markingsGroup.add(ribbonMesh);
+  }
+
+  // 3. Filled tonal aprons beneath grounded structures, pyramids, staircases & holes
+  const accentPts = [];
+  const pushLocalSeg = (arr, item, lx1, lz1, lx2, lz2, segY = 0.016) => {
+    const rad = THREE.MathUtils.degToRad(item.rotDeg);
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const x1 = item.x + lx1 * cos + lz1 * sin;
+    const z1 = item.z - lx1 * sin + lz1 * cos;
+    const x2 = item.x + lx2 * cos + lz2 * sin;
+    const z2 = item.z - lx2 * sin + lz2 * cos;
+    arr.push(x1, segY, z1, x2, segY, z2);
+  };
+
+  for (const s of staircases) {
+    if (s.baseY > 0.25 && !isHoleType(s.type)) continue;
+
+    const hw = s.width / 2;
+    const depth = getStairTotalDepth(s);
+    const pad = isHoleType(s.type) ? 0.58 : s.type === "stair" ? 0.36 : 0.62;
+    const rad = THREE.MathUtils.degToRad(s.rotDeg);
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const centerZLocal = -depth / 2;
+    const wx = s.x + centerZLocal * sin;
+    const wz = s.z + centerZLocal * cos;
+
+    const padMat = isHoleType(s.type)
+      ? holeApronMat
+      : s.type === "pyramid" || s.type === "stair"
+      ? warmPadMat
+      : blockPadMat;
+
+    addFlatRect(s.width + pad * 2, depth + pad * 2, wx, wz, 0.013, s.rotDeg, padMat);
+
+    // Crisp minimal corner edge accents around holes and pyramids only (reduces visual clutter)
+    if (isHoleType(s.type) || s.type === "pyramid") {
+      const x0 = -hw - pad;
+      const x1 = hw + pad;
+      const z0 = pad;
+      const z1 = -depth - pad;
+      pushLocalSeg(accentPts, s, x0, z0, x1, z0);
+      pushLocalSeg(accentPts, s, x1, z0, x1, z1);
+      pushLocalSeg(accentPts, s, x1, z1, x0, z1);
+      pushLocalSeg(accentPts, s, x0, z1, x0, z0);
+    }
   }
 
   if (accentPts.length > 0) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(accentPts, 3));
-    const lines = new THREE.LineSegments(geo, makeLineMat("#d6b982", 0.42));
+    const lines = new THREE.LineSegments(geo, makeLineMat("#d6b982", 0.34));
     lines.renderOrder = 2;
     markingsGroup.add(lines);
   }
