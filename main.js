@@ -15,6 +15,7 @@ const DEFAULTS = {
   fogDensity: 0.014,
   newHeight: 2.8,
   randomSceneCount: 60,
+  showForest: true,
   showGrid: false,
   cameraPos: new THREE.Vector3(11.5, 6.8, 13.5),
   cameraTarget: new THREE.Vector3(0, 1.8, -0.5),
@@ -1494,6 +1495,7 @@ function generateRandomScene(recordUndo = true) {
   );
   controls.target.set(0, heroHeight * 0.45, 0);
   controls.update();
+  rebuildForest();
   startShowcaseCycle();
   exploreAngle = camAngle;
 }
@@ -1746,6 +1748,105 @@ function resetStaircases() {
   });
 }
 
+const forestGroup = new THREE.Group();
+forestGroup.name = "cone-forest";
+scene.add(forestGroup);
+
+function rebuildForest() {
+  while (forestGroup.children.length > 0) {
+    const child = forestGroup.children.pop();
+    if (child.geometry) child.geometry.dispose();
+    if (child.material) child.material.dispose();
+  }
+
+  forestGroup.visible = state.showForest;
+  if (!state.showForest) return;
+
+  // Measure city extent so trees cleanly frame the outer perimeter without clipping buildings
+  let innerRadius = 15.5;
+  if (staircases.length > 0) {
+    const box = new THREE.Box3().setFromObject(staircasesRoot);
+    if (!box.isEmpty()) {
+      const cx = (box.min.x + box.max.x) / 2;
+      const cz = (box.min.z + box.max.z) / 2;
+      const rx = (box.max.x - box.min.x) / 2 + Math.abs(cx);
+      const rz = (box.max.z - box.min.z) / 2 + Math.abs(cz);
+      innerRadius = Math.max(13, Math.hypot(rx, rz) * 0.72 + 2.8);
+    }
+  }
+  const outerRadius = innerRadius + 24;
+
+  // Create organic partial-grove clusters around ~75% of the horizon
+  const groveCount = 6;
+  const groves = [];
+  for (let i = 0; i < groveCount; i++) {
+    groves.push({
+      angle: (i / groveCount) * Math.PI * 2 + randRange(-0.28, 0.28),
+      spread: randRange(0.32, 0.65),
+    });
+  }
+
+  const treeTransforms = [];
+  const maxTrees = 260;
+  let attempts = 0;
+  while (treeTransforms.length < maxTrees && attempts < 1400) {
+    attempts++;
+    const grove = pickRandom(groves);
+    const angle = grove.angle + (Math.random() - 0.5) * 2 * grove.spread;
+    // Denser near inner edge, tapering naturally outward
+    const dist = innerRadius + Math.pow(Math.random(), 0.75) * (outerRadius - innerRadius);
+    const x = Math.cos(angle) * dist;
+    const z = Math.sin(angle) * dist;
+
+    // Never overlap any object or hole footprint
+    const foot = { minX: x - 0.9, maxX: x + 0.9, minZ: z - 0.9, maxZ: z + 0.9 };
+    if (overlapsAnyObject(foot)) continue;
+
+    const height = randRange(2.1, 7.2);
+    const radius = height * randRange(0.16, 0.26);
+    treeTransforms.push({ x, z, height, radius, rot: Math.random() * Math.PI * 2 });
+  }
+
+  if (treeTransforms.length === 0) return;
+
+  // Unit cone (base at y = 0, apex at y = 1) scaled cleanly per instance
+  const coneGeo = new THREE.ConeGeometry(1, 1, 7);
+  coneGeo.translate(0, 0.5, 0);
+  const coneMat = new THREE.MeshStandardMaterial({
+    color: "#ffffff",
+    roughness: 0.9,
+    metalness: 0.04,
+    flatShading: true,
+  });
+
+  const mesh = new THREE.InstancedMesh(coneGeo, coneMat, treeTransforms.length);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.name = "forest-cones";
+
+  const dummy = new THREE.Object3D();
+  const color = new THREE.Color();
+  const palette = ["#1d332d", "#243d38", "#182924", "#29443d", "#203639", "#1b2e2a"];
+
+  for (let i = 0; i < treeTransforms.length; i++) {
+    const tr = treeTransforms[i];
+    dummy.position.set(tr.x, 0, tr.z);
+    dummy.rotation.set(0, tr.rot, 0);
+    dummy.scale.set(tr.radius, tr.height, tr.radius);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(i, dummy.matrix);
+
+    color.set(pickRandom(palette));
+    // Slight brightness jitter for natural moonlight variation
+    color.multiplyScalar(0.85 + Math.random() * 0.35);
+    mesh.setColorAt(i, color);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+
+  forestGroup.add(mesh);
+}
+
 // Assemble scene
 const floorMesh = buildFloor();
 const starfield = buildStars();
@@ -1839,6 +1940,7 @@ const ui = {
   starVal: document.getElementById("star-val"),
   fogDensity: document.getElementById("fog-density"),
   fogVal: document.getElementById("fog-val"),
+  showForest: document.getElementById("show-forest"),
   showGrid: document.getElementById("show-grid"),
   saveScene: document.getElementById("save-scene"),
   loadScene: document.getElementById("load-scene"),
@@ -2140,12 +2242,14 @@ function syncAtmosphereOutputs() {
   ui.starVal.textContent = state.starBrightness.toFixed(2);
   ui.fogDensity.value = state.fogDensity;
   ui.fogVal.textContent = state.fogDensity.toFixed(3);
+  ui.showForest.checked = state.showForest;
   ui.showGrid.checked = state.showGrid;
 }
 
 function applyAtmosphereState() {
   hemiLight.intensity = state.ambientIntensity;
   scene.fog.density = state.fogDensity;
+  forestGroup.visible = state.showForest;
   gridHelper.visible = state.showGrid;
   syncAtmosphereOutputs();
 }
@@ -3600,6 +3704,13 @@ ui.starBrightness.addEventListener("input", (e) => {
 });
 ui.fogDensity.addEventListener("input", (e) => {
   state.fogDensity = Number(e.target.value);
+  applyAtmosphereState();
+});
+ui.showForest.addEventListener("change", (e) => {
+  state.showForest = e.target.checked;
+  if (state.showForest && forestGroup.children.length === 0) {
+    rebuildForest();
+  }
   applyAtmosphereState();
 });
 ui.showGrid.addEventListener("change", (e) => {
