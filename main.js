@@ -15,6 +15,7 @@ const DEFAULTS = {
   fogDensity: 0.014,
   newHeight: 2.8,
   randomSceneCount: 60,
+  randomSceneType: "plaza",
   exploreMode: "high",
   showMarkings: true,
   showForest: true,
@@ -590,7 +591,8 @@ function buildHoleExtras(hole) {
   group.name = `hole-extras-${hole.id}`;
 
   const rand = createSeededRand((hole.windowSeed ?? hole.id * 71) + 409);
-  const glowHex = HOLE_GLOW_PALETTE[Math.floor(rand() * HOLE_GLOW_PALETTE.length)];
+  const glowHex =
+    hole.glowColor || HOLE_GLOW_PALETTE[Math.floor(rand() * HOLE_GLOW_PALETTE.length)];
 
   // Stencil mask plane right on the floor opening so floor pixels are skipped here
   const maskGeo = new THREE.PlaneGeometry(hole.width, hole.landing);
@@ -1079,6 +1081,7 @@ function addStaircase(options = {}) {
     solidBase: options.solidBase ?? true,
     windowSeed: options.windowSeed ?? Math.floor(Math.random() * 1000000) + 1,
     windowCount: options.windowCount ?? null,
+    glowColor: options.glowColor ?? null,
     hasCutout:
       options.hasCutout ??
       (type === "block" && (options.height ?? state.newHeight) >= 1.8 && Math.random() < 0.35),
@@ -1296,12 +1299,398 @@ function pickRandom(arr) {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
+function buildWalledParkScene(targetCount) {
+  // Dramatic perimeter wall of tall glowing towers & blocks surrounding an inner park of cone trees
+  const wallRadius = targetCount > 24 ? 13.5 : 10.5;
+  const towerSlots = Math.max(8, Math.min(targetCount, 28));
+
+  for (let i = 0; i < towerSlots && staircases.length < targetCount; i++) {
+    const angle = (i / towerSlots) * Math.PI * 2;
+    const deg = Math.round(THREE.MathUtils.radToDeg(-angle)) + 90;
+    const r = wallRadius + randRange(-0.9, 1.1);
+    const w = Number(randRange(2.1, 3.2).toFixed(1));
+    const d = Number(randRange(1.8, 2.8).toFixed(1));
+    const h = Number(randRange(3.6, 8.8).toFixed(1));
+    const bx = Number((Math.cos(angle) * r).toFixed(2));
+    const bz = Number((Math.sin(angle) * r).toFixed(2));
+
+    const tower = addStaircase({
+      type: "block",
+      x: bx,
+      z: bz,
+      baseY: 0,
+      height: h,
+      rotDeg: ((deg % 360) + 360) % 360,
+      width: w,
+      landing: d,
+      hasCutout: i % 4 === 0,
+    });
+
+    if (staircases.length < targetCount && Math.random() < 0.55) {
+      setSingleSelection(tower.id);
+      addPyramid();
+      const pyr = getSelectedStair();
+      if (pyr) {
+        pyr.height = Number((w * randRange(0.75, 1.55)).toFixed(2));
+        rebuildStairMesh(pyr);
+      }
+    }
+  }
+
+  // Add a few inward-facing staircases stepping into the central park
+  for (let i = 0; i < 4 && staircases.length < targetCount; i++) {
+    const angle = (i / 4) * Math.PI * 2 + Math.PI / 4;
+    const r = wallRadius - 3.6;
+    addStaircase({
+      type: "stair",
+      x: Number((Math.cos(angle) * r).toFixed(2)),
+      z: Number((Math.sin(angle) * r).toFixed(2)),
+      baseY: 0,
+      rotDeg: ((Math.round(THREE.MathUtils.radToDeg(-angle)) + 270) % 360 + 360) % 360,
+      steps: randInt(5, 8),
+      width: DEFAULT_STAIR_WIDTH,
+      landing: DEFAULT_STAIR_LANDING,
+      solidBase: true,
+    });
+  }
+
+  // Fill remaining count with small park plinths & pyramids outside the inner grove center
+  while (staircases.length < targetCount) {
+    const angle = randRange(0, Math.PI * 2);
+    const r = wallRadius + randRange(3.2, 6.2);
+    const w = Number(randRange(1.2, 2.2).toFixed(1));
+    addStaircase({
+      type: Math.random() < 0.65 ? "block" : "pyramid",
+      x: Number((Math.cos(angle) * r).toFixed(2)),
+      z: Number((Math.sin(angle) * r).toFixed(2)),
+      baseY: 0,
+      height: Number(randRange(1.6, 5.2).toFixed(1)),
+      rotDeg: pickRandom([0, 90, 180, 270]),
+      width: w,
+      landing: w,
+    });
+  }
+
+  // Warm central park canopy lighting + cool outer tower lights
+  addPointLight({ x: 0, y: 5.5, z: 0, color: "#ffe2ad", intensity: 85, distance: 45, hover: true, castShadows: true });
+  addPointLight({ x: wallRadius * 0.65, y: 9.5, z: -wallRadius * 0.5, color: "#8ec5ff", intensity: 65, distance: 55, hover: true, castShadows: true });
+  addPointLight({ x: -wallRadius * 0.65, y: 8.5, z: wallRadius * 0.5, color: "#ffc285", intensity: 60, distance: 55, hover: true, castShadows: false });
+
+  // Place a lush grove of pine-cone trees right inside the walled courtyard!
+  const parkGroup = new THREE.Group();
+  parkGroup.name = "walled-park-trees";
+  const treeCount = 72;
+  const coneGeo = new THREE.ConeGeometry(1, 1, 7);
+  coneGeo.translate(0, 0.5, 0);
+  const coneMat = new THREE.MeshStandardMaterial({
+    color: "#ffffff",
+    roughness: 0.9,
+    metalness: 0.04,
+    flatShading: true,
+  });
+  const inst = new THREE.InstancedMesh(coneGeo, coneMat, treeCount);
+  inst.castShadow = true;
+  inst.receiveShadow = true;
+  const dummy = new THREE.Object3D();
+  const color = new THREE.Color();
+  const parkPalette = ["#214237", "#2b5245", "#1c382f", "#2f574b", "#26493e"];
+  let placed = 0;
+  for (let attempt = 0; attempt < 500 && placed < treeCount; attempt++) {
+    const a = randRange(0, Math.PI * 2);
+    const r = Math.sqrt(Math.random()) * (wallRadius - 2.6);
+    const tx = Math.cos(a) * r;
+    const tz = Math.sin(a) * r;
+    const foot = { minX: tx - 0.85, maxX: tx + 0.85, minZ: tz - 0.85, maxZ: tz + 0.85 };
+    if (overlapsAnyObject(foot)) continue;
+    const h = randRange(1.8, 5.2);
+    const rad = h * randRange(0.17, 0.27);
+    dummy.position.set(tx, 0, tz);
+    dummy.rotation.set(0, randRange(0, Math.PI * 2), 0);
+    dummy.scale.set(rad, h, rad);
+    dummy.updateMatrix();
+    inst.setMatrixAt(placed, dummy.matrix);
+    color.set(pickRandom(parkPalette)).multiplyScalar(0.85 + Math.random() * 0.35);
+    inst.setColorAt(placed, color);
+    placed++;
+  }
+  inst.count = placed;
+  inst.instanceMatrix.needsUpdate = true;
+  if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+  parkGroup.add(inst);
+
+  setSingleSelection(null);
+  updateSelectionVisuals();
+  refreshStairUI();
+  selectedLightId = null;
+  updateLightSelectionVisuals();
+  refreshLightUI();
+  camera.position.set(wallRadius * 1.45, 11.5, wallRadius * 1.45);
+  controls.target.set(0, 2.2, 0);
+  controls.update();
+  rebuildGroundMarkings();
+  rebuildForest();
+  forestGroup.add(parkGroup);
+  startShowcaseCycle();
+}
+
+function buildCeremonialPitsScene(targetCount) {
+  // Symmetrical ceremonial avenue leading to a grand central pyramid temple,
+  // flanked by twin arrays of deep crimson-lit red holes/pits.
+  const templeBase = addStaircase({
+    type: "block",
+    x: 0,
+    z: -10.5,
+    baseY: 0,
+    height: 4.2,
+    rotDeg: 0,
+    width: 5.2,
+    landing: 4.2,
+    hasCutout: true,
+    windowCount: 0,
+  });
+  if (staircases.length < targetCount) {
+    setSingleSelection(templeBase.id);
+    addPyramid();
+    const pyr = getSelectedStair();
+    if (pyr) {
+      pyr.height = 4.6;
+      rebuildStairMesh(pyr);
+    }
+  }
+
+  // Twin grand staircases rising symmetrically beside the temple approach
+  for (const side of [-1, 1]) {
+    if (staircases.length >= targetCount) break;
+    addStaircase({
+      type: "stair",
+      x: side * 4.2,
+      z: -2.0,
+      baseY: 0,
+      rotDeg: 0,
+      steps: 10,
+      width: 1.8,
+      landing: 1.4,
+      solidBase: true,
+    });
+  }
+
+  // Array of deep glowing RED ceremonial pits along both sides of the central avenue
+  const pitRows = Math.min(5, Math.max(2, Math.floor((targetCount - staircases.length) / 3)));
+  for (let r = 0; r < pitRows; r++) {
+    const zPos = -5.5 + r * 3.8;
+    for (const side of [-1, 1]) {
+      if (staircases.length >= targetCount) break;
+      const holeType = r % 2 === 0 ? "pyramid-hole" : "block-hole";
+      addStaircase({
+        type: holeType,
+        x: side * 2.35,
+        z: zPos,
+        baseY: 0,
+        height: 3.6 + (r % 2) * 1.1,
+        rotDeg: 0,
+        width: 1.9,
+        landing: 1.9,
+        glowColor: "#ff2a2a",
+      });
+    }
+  }
+
+  // Flank the outer avenue with symmetrical obelisk monolith pillars & pyramids
+  for (let r = 0; r < pitRows + 1 && staircases.length < targetCount; r++) {
+    const zPos = -7.5 + r * 4.2;
+    for (const side of [-1, 1]) {
+      if (staircases.length >= targetCount) break;
+      const pillar = addStaircase({
+        type: "block",
+        x: side * 7.2,
+        z: zPos,
+        baseY: 0,
+        height: Number((3.4 + (r % 3) * 1.4).toFixed(1)),
+        rotDeg: 0,
+        width: 1.4,
+        landing: 1.4,
+        windowCount: 0,
+      });
+      if (staircases.length < targetCount && r % 2 === 0) {
+        setSingleSelection(pillar.id);
+        addPyramid();
+        const pyr = getSelectedStair();
+        if (pyr) {
+          pyr.height = 1.9;
+          rebuildStairMesh(pyr);
+        }
+      }
+    }
+  }
+
+  // Top up any remaining objects symmetrically around the rear plaza
+  while (staircases.length < targetCount) {
+    const side = staircases.length % 2 === 0 ? 1 : -1;
+    const angle = randRange(0, Math.PI);
+    const dist = randRange(10.5, 16.5);
+    addStaircase({
+      type: Math.random() < 0.55 ? "block" : "pyramid",
+      x: Number((side * Math.abs(Math.cos(angle) * dist)).toFixed(2)),
+      z: Number((Math.sin(angle) * dist - 4.0).toFixed(2)),
+      baseY: 0,
+      height: Number(randRange(1.8, 5.2).toFixed(1)),
+      rotDeg: 0,
+      width: Number(randRange(1.2, 2.2).toFixed(1)),
+      landing: Number(randRange(1.2, 2.2).toFixed(1)),
+    });
+  }
+
+  addPointLight({ x: 0, y: 10.5, z: -12.0, color: "#ff5c4d", intensity: 110, distance: 55, hover: true, castShadows: true });
+  addPointLight({ x: 0, y: 6.5, z: 3.0, color: "#ffb8a8", intensity: 65, distance: 50, hover: true, castShadows: true });
+  addPointLight({ x: 0, y: 4.5, z: -4.0, color: "#ff332b", intensity: 45, distance: 35, hover: true, castShadows: false });
+
+  setSingleSelection(null);
+  updateSelectionVisuals();
+  refreshStairUI();
+  selectedLightId = null;
+  updateLightSelectionVisuals();
+  refreshLightUI();
+  camera.position.set(13.5, 9.2, 18.5);
+  controls.target.set(0, 1.8, -5.0);
+  controls.update();
+  rebuildGroundMarkings();
+  rebuildForest();
+  startShowcaseCycle();
+}
+
+function buildBluePoolScene(targetCount) {
+  // Very large deep glowing blue water-pool hole in the center of the plaza,
+  // surrounded by towers, windows, and descending staircases toward the rim.
+  const poolSize = targetCount > 24 ? 12.0 : 8.5;
+  addStaircase({
+    type: "block-hole",
+    x: 0,
+    z: poolSize / 2,
+    baseY: 0,
+    height: 4.8,
+    rotDeg: 0,
+    width: poolSize,
+    landing: poolSize,
+    glowColor: "#24a8ff",
+  });
+
+  // Ring of 4 staircases descending toward the blue pool rim from each cardinal side
+  const stairOffset = poolSize / 2 + 1.1;
+  const stairSpecs = [
+    { x: 0, z: stairOffset + 4.0, rot: 180 },
+    { x: 0, z: -(stairOffset + 4.0), rot: 0 },
+    { x: stairOffset + 4.0, z: 0, rot: 90 },
+    { x: -(stairOffset + 4.0), z: 0, rot: 270 },
+  ];
+  for (const sp of stairSpecs) {
+    if (staircases.length >= targetCount) break;
+    addStaircase({
+      type: "stair",
+      x: Number(sp.x.toFixed(2)),
+      z: Number(sp.z.toFixed(2)),
+      baseY: 0,
+      rotDeg: sp.rot,
+      steps: 8,
+      width: 2.0,
+      landing: 1.2,
+      solidBase: true,
+    });
+  }
+
+  // Ring of glowing lakeside towers & cutout monoliths framing the huge blue pool
+  const ringRadius = poolSize / 2 + 4.8;
+  const towerCount = Math.max(8, Math.min(20, targetCount - staircases.length));
+  for (let i = 0; i < towerCount && staircases.length < targetCount; i++) {
+    const angle = (i / towerCount) * Math.PI * 2 + 0.16;
+    const r = ringRadius + randRange(0.2, 4.2);
+    const bx = Number((Math.cos(angle) * r).toFixed(2));
+    const bz = Number((Math.sin(angle) * r).toFixed(2));
+    const w = Number(randRange(1.8, 3.0).toFixed(1));
+    const d = Number(randRange(1.6, 2.6).toFixed(1));
+    const h = Number(randRange(3.2, 8.2).toFixed(1));
+    const deg = ((Math.round(THREE.MathUtils.radToDeg(-angle)) + 90) % 360 + 360) % 360;
+
+    const tower = addStaircase({
+      type: "block",
+      x: bx,
+      z: bz,
+      baseY: 0,
+      height: h,
+      rotDeg: deg,
+      width: w,
+      landing: d,
+      hasCutout: i % 3 === 0,
+    });
+
+    if (staircases.length < targetCount && Math.random() < 0.6) {
+      setSingleSelection(tower.id);
+      addPyramid();
+      const pyr = getSelectedStair();
+      if (pyr) {
+        pyr.height = Number((w * randRange(0.8, 1.4)).toFixed(2));
+        rebuildStairMesh(pyr);
+      }
+    }
+  }
+
+  // Fill remaining count cleanly outside the pool opening
+  let safety = 0;
+  while (staircases.length < targetCount && safety < 150) {
+    safety++;
+    const a = randRange(0, Math.PI * 2);
+    const r = randRange(ringRadius + 3.0, ringRadius + 8.5);
+    const w = Number(randRange(1.2, 2.4).toFixed(1));
+    addStaircase({
+      type: Math.random() < 0.7 ? "block" : "pyramid",
+      x: Number((Math.cos(a) * r).toFixed(2)),
+      z: Number((Math.sin(a) * r).toFixed(2)),
+      baseY: 0,
+      height: Number(randRange(1.8, 6.2).toFixed(1)),
+      rotDeg: pickRandom([0, 90, 180, 270]),
+      width: w,
+      landing: w,
+    });
+  }
+
+  addPointLight({ x: 0, y: 7.5, z: 0, color: "#6ad2ff", intensity: 115, distance: 60, hover: true, castShadows: true });
+  addPointLight({ x: ringRadius * 0.8, y: 9.0, z: ringRadius * 0.6, color: "#ffe2b0", intensity: 65, distance: 55, hover: true, castShadows: true });
+  addPointLight({ x: -ringRadius * 0.7, y: 6.5, z: -ringRadius * 0.7, color: "#9ec4ff", intensity: 60, distance: 50, hover: true, castShadows: false });
+
+  setSingleSelection(null);
+  updateSelectionVisuals();
+  refreshStairUI();
+  selectedLightId = null;
+  updateLightSelectionVisuals();
+  refreshLightUI();
+  camera.position.set(poolSize * 1.45, 11.8, poolSize * 1.45);
+  controls.target.set(0, 0.5, 0);
+  controls.update();
+  rebuildGroundMarkings();
+  rebuildForest();
+  startShowcaseCycle();
+}
+
 function generateRandomScene(recordUndo = true) {
   if (recordUndo) pushUndoSnapshot();
   clearAllObjects();
   clearAllLights();
 
   const targetCount = Math.max(1, Math.round(state.randomSceneCount));
+  const sceneType = state.randomSceneType || "plaza";
+
+  if (sceneType === "walled-park") {
+    buildWalledParkScene(targetCount);
+    return;
+  }
+  if (sceneType === "ceremonial") {
+    buildCeremonialPitsScene(targetCount);
+    return;
+  }
+  if (sceneType === "blue-pool") {
+    buildBluePoolScene(targetCount);
+    return;
+  }
+
   const maxScatterRadius = targetCount > 24 ? 19.5 : 12.5;
   const maxSafety = Math.max(100, targetCount * 4);
 
@@ -2197,6 +2586,7 @@ const ui = {
   panel: document.getElementById("control-panel"),
   togglePanel: document.getElementById("toggle-panel"),
   randomScene: document.getElementById("random-scene"),
+  randomSceneType: document.getElementById("random-scene-type"),
   randomCount: document.getElementById("random-count"),
   randomCountVal: document.getElementById("random-count-val"),
   autoExplore: document.getElementById("auto-explore"),
@@ -2309,6 +2699,7 @@ function captureSnapshot() {
       solidBase: s.solidBase,
       windowSeed: s.windowSeed,
       windowCount: s.windowCount,
+      glowColor: s.glowColor,
       hasCutout: s.hasCutout,
     })),
     nextLightId,
@@ -2603,6 +2994,10 @@ ui.togglePanel.addEventListener("click", () => {
 });
 
 ui.randomScene.addEventListener("click", () => generateRandomScene(true));
+ui.randomSceneType.addEventListener("change", (e) => {
+  state.randomSceneType = e.target.value;
+  generateRandomScene(true);
+});
 ui.randomCount.addEventListener("input", (e) => {
   state.randomSceneCount = Number(e.target.value);
   ui.randomCountVal.textContent = String(state.randomSceneCount);
