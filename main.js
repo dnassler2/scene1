@@ -4115,5 +4115,26 @@ function animate() {
 }
 
 generateRandomScene(false);
+// ---------------------------------------------------------------------------
+// Auto-hide HUD & Controls after 2 seconds of mouse inactivity
+// ---------------------------------------------------------------------------
+const HUD_IDLE_MS = 2000;
+let hudIdleTimer = null;
+
+function resetHudIdleTimer() {
+  if (document.body.classList.contains("hud-hidden")) {
+    document.body.classList.remove("hud-hidden");
+  }
+  if (hudIdleTimer) clearTimeout(hudIdleTimer);
+  hudIdleTimer = setTimeout(() => {
+    document.body.classList.add("hud-hidden");
+  }, HUD_IDLE_MS);
+}
+
+["pointermove", "pointerdown", "wheel", "touchstart"].forEach((evt) => {
+  window.addEventListener(evt, resetHudIdleTimer, { passive: true });
+});
+resetHudIdleTimer();
+
 applyAtmosphereState();
 animate();
