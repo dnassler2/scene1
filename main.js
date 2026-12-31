@@ -58,6 +58,8 @@ const EXPLORE_CYCLE_ORDER = ["high", "trees", "street", "overhead"];
 let exploreCycleIndex = 0;
 let autoCycleEnabled = false;
 let autoCycleTimer = 0;
+let isPaused = false;
+let simTime = 0;
 
 // ---------------------------------------------------------------------------
 // Renderer, Scene, Camera, Controls
@@ -2917,6 +2919,8 @@ const ui = {
   autoExplore: document.getElementById("auto-explore"),
   toggleWalker: document.getElementById("toggle-walker"),
   toggleFpv: document.getElementById("toggle-fpv"),
+  togglePause: document.getElementById("toggle-pause"),
+  pauseBadge: document.getElementById("pause-badge"),
   exploreMode: document.getElementById("explore-mode"),
   hudHint: document.getElementById("hud-hint"),
   addTopStraight: document.getElementById("add-top-straight"),
@@ -3375,10 +3379,18 @@ ui.exploreMode.addEventListener("change", (e) => {
     setAutoExplore(true);
   }
 });
+let userCameraHold = false;
+let userCameraHoldTimer = 0;
+
 controls.addEventListener("start", () => {
-  cancelAutoCycle();
-  if (autoExplore) setAutoExplore(false);
-  if (walkerFollowCamera) walkerFollowCamera = false;
+  // Yield camera control briefly while the user peeks around with the trackpad/mouse,
+  // without killing Explore, Walker, or the automatic showcase cycle.
+  userCameraHold = true;
+  userCameraHoldTimer = 0;
+});
+controls.addEventListener("end", () => {
+  userCameraHold = false;
+  userCameraHoldTimer = 3.5;
 });
 
 // ---------------------------------------------------------------------------
@@ -3411,6 +3423,9 @@ let walkerSpaceHeld = false;
 let fpvLookDragging = false;
 let fpvLastMouseX = 0;
 let fpvLastMouseY = 0;
+let fpvSmoothYaw = 0;
+let fpvSmoothY = 0;
+let fpvSmoothInitialized = false;
 const walkerKeys = {
   up: false,
   down: false,
@@ -4066,6 +4081,9 @@ function setWalkerFirstPerson(enabled) {
     walkerFirstPerson = true;
     walkerFollowCamera = false;
     walkerPitch = -0.04;
+    fpvSmoothYaw = walkerHeading.yaw;
+    fpvSmoothY = walker.root.position.y + 1.42;
+    fpvSmoothInitialized = true;
     controls.enabled = false;
     walker.bodyPivot.visible = false;
     walker.dirPointer.visible = false;
@@ -4082,10 +4100,10 @@ function setWalkerFirstPerson(enabled) {
     controls.enabled = true;
     walker.bodyPivot.visible = true;
     ui.toggleFpv.classList.remove("active");
-    ui.toggleFpv.textContent = "1st Person View (F)";
+    ui.toggleFpv.textContent = "1st Person (F)";
     if (ui.hudHint) {
       ui.hudHint.textContent =
-        "↑/↓ move · ←/→ turn · F 1st-person · W walker · O explore";
+        "↑/↓ move · ←/→ turn · F 1st-person · W walker · O explore · P pause";
     }
     if (walkerActive) {
       walkerFollowCamera = true;
@@ -4099,6 +4117,24 @@ function setWalkerFirstPerson(enabled) {
       controls.update();
     }
   }
+}
+
+function setPaused(paused) {
+  isPaused = paused;
+  if (ui.togglePause) {
+    ui.togglePause.classList.toggle("active", paused);
+    ui.togglePause.textContent = paused ? "Resume (P)" : "Pause (P)";
+  }
+  if (ui.pauseBadge) {
+    ui.pauseBadge.classList.toggle("hidden", !paused);
+  }
+}
+
+if (ui.togglePause) {
+  ui.togglePause.addEventListener("click", () => setPaused(!isPaused));
+}
+if (ui.pauseBadge) {
+  ui.pauseBadge.addEventListener("click", () => setPaused(false));
 }
 
 ui.toggleFpv.addEventListener("click", () => setWalkerFirstPerson(!walkerFirstPerson));
@@ -4484,8 +4520,43 @@ function updateWalker(dt) {
   const desiredTilt = speed > 0.1 ? 0.2 : speed < -0.1 ? -0.15 : 0;
   walker.bodyPivot.rotation.x += (desiredTilt - walker.bodyPivot.rotation.x) * Math.min(1, dt * 5);
 
-  // First-person camera directly from the walker's perspective (with smooth pitch & bob)
+  // First-person camera directly from the walker's perspective
   if (walkerFirstPerson) {
+    if (!walkerManualMode) {
+      // Steady gimbal mode for auto-walker: look ahead along the upcoming path so sharp
+      // grid zigzags don't whip the view, damp vertical stair/jump steps, and skip head bob.
+      if (!fpvSmoothInitialized) {
+        fpvSmoothYaw = walkerHeading.yaw;
+        fpvSmoothY = pos.y + 1.42;
+        fpvSmoothInitialized = true;
+      }
+
+      const lookAheadIdx = Math.min(walkerQueue.length - 1, 3);
+      const lookPt = lookAheadIdx >= 0 ? walkerQueue[lookAheadIdx] : walkerTarget;
+      const ldx = lookPt.x - pos.x;
+      const ldz = lookPt.z - pos.z;
+      const lookYaw = Math.hypot(ldx, ldz) > 0.8 ? Math.atan2(ldx, ldz) : walkerHeading.yaw;
+
+      let yawDiff = lookYaw - fpvSmoothYaw;
+      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+      fpvSmoothYaw += yawDiff * (1 - Math.exp(-dt * 1.85));
+      fpvSmoothY += (pos.y + 1.42 - fpvSmoothY) * (1 - Math.exp(-dt * 4.2));
+
+      const cosPitch = Math.cos(walkerPitch);
+      const fwdX = Math.sin(fpvSmoothYaw) * cosPitch;
+      const fwdY = Math.sin(walkerPitch);
+      const fwdZ = Math.cos(fpvSmoothYaw) * cosPitch;
+
+      camera.position.set(pos.x, fpvSmoothY, pos.z);
+      controls.target.set(pos.x + fwdX * 8, fpvSmoothY + fwdY * 8, pos.z + fwdZ * 8);
+      camera.lookAt(controls.target);
+      return;
+    }
+
+    // Crisp, responsive camera during manual DOOM-style control
+    fpvSmoothYaw = walkerHeading.yaw;
+    fpvSmoothY = pos.y + 1.38;
     const bob = moving ? Math.sin(walkerWalkPhase * 2.2) * 0.045 : Math.sin(walkerWalkPhase * 1.1) * 0.015;
     const eyeY = pos.y + 1.38 + bob;
     const cosPitch = Math.cos(walkerPitch);
@@ -4500,7 +4571,7 @@ function updateWalker(dt) {
   }
 
   // Smooth cinema-gimbal follow camera focused on the walker with calm occlusion avoidance
-  if (walkerFollowCamera) {
+  if (walkerFollowCamera && !userCameraHold && userCameraHoldTimer <= 0) {
     const followDist = 6.8;
     const baseFollowHeight = 3.8;
     walkerDesiredTarget.set(pos.x, pos.y + 1.2, pos.z);
@@ -4977,6 +5048,9 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     cancelAutoCycle();
     setWalkerActive(!walkerActive);
+  } else if (keyLower === "p") {
+    e.preventDefault();
+    setPaused(!isPaused);
   } else if (keyLower === "f") {
     e.preventDefault();
     setWalkerFirstPerson(!walkerFirstPerson);
@@ -5183,6 +5257,12 @@ renderer.domElement.addEventListener("pointerup", (e) => {
   pointerDownPos = null;
   if (dist > 5 || wasDragging || didDragItem) return;
 
+  // On touch screens, a quick tap on empty space toggles Pause for effortless mobile viewing
+  if (e.pointerType === "touch") {
+    setPaused(!isPaused);
+    return;
+  }
+
   updatePointerNDC(e);
   raycaster.setFromCamera(pointer, camera);
 
@@ -5232,9 +5312,19 @@ let lastElapsed = 0;
 
 function animate() {
   requestAnimationFrame(animate);
-  const t = clock.getElapsedTime();
-  const dt = Math.min(0.05, t - lastElapsed);
-  lastElapsed = t;
+  const rawElapsed = clock.getElapsedTime();
+  const rawDt = Math.min(0.05, rawElapsed - lastElapsed);
+  lastElapsed = rawElapsed;
+
+  if (isPaused) {
+    if (!walkerFirstPerson) controls.update();
+    renderer.render(scene, camera);
+    return;
+  }
+
+  const dt = rawDt;
+  simTime += dt;
+  const t = simTime;
 
   if (autoCycleEnabled) {
     autoCycleTimer += dt;
@@ -5252,7 +5342,11 @@ function animate() {
     }
   }
 
-  if (autoExplore) {
+  if (userCameraHoldTimer > 0 && !userCameraHold) {
+    userCameraHoldTimer = Math.max(0, userCameraHoldTimer - dt);
+  }
+
+  if (autoExplore && !userCameraHold && userCameraHoldTimer <= 0) {
     exploreTime += dt;
     let radius;
     let height;

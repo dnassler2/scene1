@@ -19,7 +19,11 @@
 
     <div class="hud-title">
       <h1>Scene 1</h1>
-      <p id="hud-hint">↑/↓ move &middot; ←/→ turn &middot; F 1st-person &middot; W walker &middot; O explore</p>
+      <p id="hud-hint">↑/↓ move &middot; ←/→ turn &middot; F 1st-person &middot; W walker &middot; O explore &middot; P pause</p>
+    </div>
+
+    <div id="pause-badge" class="pause-badge hidden" role="button" tabindex="0" title="Tap or press P to resume">
+      PAUSED
     </div>
 
     <aside class="control-panel" id="control-panel">
@@ -43,9 +47,14 @@
           </button>
         </div>
 
-        <button id="toggle-fpv" class="full-btn" type="button" title="Toggle first-person view from the walker (F)">
-          1st Person View (F)
-        </button>
+        <div class="btn-grid-2">
+          <button id="toggle-fpv" class="full-btn" type="button" title="Toggle first-person view from the walker (F)">
+            1st Person (F)
+          </button>
+          <button id="toggle-pause" class="full-btn" type="button" title="Pause or resume all motion (P or tap screen on touch)">
+            Pause (P)
+          </button>
+        </div>
 
         <label class="control-row compact-row">
           <span>Explore orbit style</span>

@@ -345,6 +345,49 @@ body.hud-hidden #scene-canvas {
   color: #eee0ff;
 }
 
+#toggle-pause {
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #e6ecf5;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+#toggle-pause:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+#toggle-pause.active {
+  background: rgba(255, 198, 120, 0.24);
+  border-color: rgba(255, 198, 120, 0.72);
+  color: #ffe8c2;
+}
+
+.pause-badge {
+  position: fixed;
+  top: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 16px;
+  border-radius: 999px;
+  background: rgba(12, 16, 26, 0.78);
+  border: 1px solid rgba(255, 215, 154, 0.55);
+  color: #ffe8c2;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  cursor: pointer;
+  user-select: none;
+  z-index: 20;
+}
+
 .danger-btn {
   width: 100%;
   margin-top: 2px;
