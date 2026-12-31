@@ -1829,13 +1829,30 @@ function generateRandomScene(recordUndo = true) {
         landing: size,
       });
     } else {
-      // Dramatic recessed floor holes (inverted pyramid or rectangular block shaft),
+      // Dramatic recessed floor holes: mix of square pits and long rectangular trenches/canyons,
       // placed cleanly outside all existing object footprints.
-      const size = Number(randRange(1.4, 2.8).toFixed(1));
-      const holeType = Math.random() < 0.5 ? "pyramid-hole" : "block-hole";
+      const holeType = Math.random() < 0.45 ? "pyramid-hole" : "block-hole";
+      const isLong = Math.random() < 0.48;
+      let holeW;
+      let holeL;
+      if (isLong) {
+        const shortSide = Number(randRange(1.0, 1.9).toFixed(1));
+        const longSide = Number(randRange(4.2, 9.2).toFixed(1));
+        if (Math.random() < 0.5) {
+          holeW = longSide;
+          holeL = shortSide;
+        } else {
+          holeW = shortSide;
+          holeL = longSide;
+        }
+      } else {
+        const size = Number(randRange(1.4, 2.8).toFixed(1));
+        holeW = size;
+        holeL = Number((size * randRange(0.85, 1.35)).toFixed(1));
+      }
       const spot = findNonOverlappingHoleSpot(
-        size,
-        size,
+        holeW,
+        holeL,
         Number((Math.cos(theta) * radius).toFixed(2)),
         Number((Math.sin(theta) * radius).toFixed(2))
       );
@@ -1844,10 +1861,10 @@ function generateRandomScene(recordUndo = true) {
         x: spot.x,
         z: spot.z,
         baseY: 0,
-        height: Number(randRange(2.0, 5.0).toFixed(1)),
+        height: Number(randRange(2.0, 5.2).toFixed(1)),
         rotDeg: 0,
-        width: size,
-        landing: size,
+        width: holeW,
+        landing: holeL,
       });
     }
   }
