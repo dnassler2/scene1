@@ -52,10 +52,12 @@ const exploreCenter = new THREE.Vector3(0, 1.8, 0);
 const exploreDesiredPos = new THREE.Vector3();
 const exploreDesiredTarget = new THREE.Vector3();
 
-// Automatic 30s showcase cycle (Explore orbit styles <-> Walker until user acts)
+// Automatic 30s showcase cycle (Explore orbit styles <-> Walker, rotating scene types)
 const AUTO_CYCLE_SECONDS = 30;
 const EXPLORE_CYCLE_ORDER = ["high", "trees", "street", "overhead"];
+const SCENE_TYPE_ORDER = ["plaza", "walled-park", "ceremonial", "blue-pool"];
 let exploreCycleIndex = 0;
+let sceneTypeCycleIndex = 0;
 let autoCycleEnabled = false;
 let autoCycleTimer = 0;
 let isPaused = false;
@@ -3079,13 +3081,24 @@ function cancelAutoCycle() {
   autoCycleTimer = 0;
 }
 
-function startShowcaseCycle() {
+function startShowcaseCycle(options = {}) {
+  const { preserveOrbit = false } = options;
   autoCycleEnabled = true;
   autoCycleTimer = 0;
-  exploreCycleIndex = 0;
-  state.exploreMode = EXPLORE_CYCLE_ORDER[exploreCycleIndex];
-  if (ui.exploreMode) ui.exploreMode.value = state.exploreMode;
-  setWalkerActive(false);
+  if (preserveOrbit) {
+    const idx = EXPLORE_CYCLE_ORDER.indexOf(state.exploreMode);
+    exploreCycleIndex = idx >= 0 ? idx : 0;
+  } else {
+    exploreCycleIndex = 0;
+    state.exploreMode = EXPLORE_CYCLE_ORDER[exploreCycleIndex];
+    if (ui.exploreMode) ui.exploreMode.value = state.exploreMode;
+  }
+  const sceneIdx = SCENE_TYPE_ORDER.indexOf(state.randomSceneType);
+  sceneTypeCycleIndex = sceneIdx >= 0 ? sceneIdx : 0;
+  if (!walkerActive || !walkerHasSpawned) {
+    if (walkerActive) walkerActive = false;
+    setWalkerActive(true, { followCamera: false });
+  }
   setAutoExplore(true);
 }
 
@@ -3374,6 +3387,10 @@ function setAutoExplore(enabled) {
   ui.autoExplore.classList.toggle("active", enabled);
   ui.autoExplore.textContent = enabled ? "Stop" : "Explore";
   if (enabled) {
+    if (!walkerActive || !walkerHasSpawned) {
+      if (walkerActive) walkerActive = false;
+      setWalkerActive(true, { followCamera: false });
+    }
     if (walkerFirstPerson) setWalkerFirstPerson(false);
     if (walkerFollowCamera) walkerFollowCamera = false;
     refreshExploreBounds();
@@ -3385,15 +3402,23 @@ function setAutoExplore(enabled) {
   }
 }
 
+function toggleExploreMode() {
+  if (autoExplore) {
+    cancelAutoCycle();
+    setAutoExplore(false);
+  } else {
+    startShowcaseCycle({ preserveOrbit: true });
+  }
+}
+
 ui.autoExplore.addEventListener("click", () => {
-  cancelAutoCycle();
-  setAutoExplore(!autoExplore);
+  toggleExploreMode();
 });
 ui.exploreMode.addEventListener("change", (e) => {
   state.exploreMode = e.target.value;
+  exploreCycleIndex = Math.max(0, EXPLORE_CYCLE_ORDER.indexOf(state.exploreMode));
   if (!autoExplore) {
-    cancelAutoCycle();
-    setAutoExplore(true);
+    startShowcaseCycle({ preserveOrbit: true });
   }
 });
 let userCameraHold = false;
@@ -4158,7 +4183,8 @@ ui.toggleFpv.addEventListener("click", () => setWalkerFirstPerson(!walkerFirstPe
 
 let walkerHasSpawned = false;
 
-function setWalkerActive(enabled) {
+function setWalkerActive(enabled, options = {}) {
+  const { followCamera = true } = options;
   if (!enabled) {
     if (walkerFirstPerson) setWalkerFirstPerson(false);
     walkerActive = false;
@@ -4179,13 +4205,15 @@ function setWalkerActive(enabled) {
   }
 
   if (enabled) {
-    if (autoExplore) setAutoExplore(false);
+    if (followCamera && autoExplore) setAutoExplore(false);
     // If the walker is already strolling (e.g. from global Explore view), smoothly
     // re-attach the follow camera instead of teleporting it back to spawn.
     if (walkerActive) {
-      walkerManualMode = false;
-      walkerFollowCamera = true;
-      walkerCamGoalYaw = walkerCamYaw;
+      if (followCamera) {
+        walkerManualMode = false;
+        walkerFollowCamera = true;
+        walkerCamGoalYaw = walkerCamYaw;
+      }
       return;
     }
     walkerActive = true;
@@ -4242,7 +4270,7 @@ function setWalkerActive(enabled) {
     walkerCamHeightOffset = 0;
     walkerCamGoalHeight = 0;
     walkerCamBlockedTimer = 0;
-    walkerFollowCamera = true;
+    walkerFollowCamera = followCamera;
     ensureWalkerNav();
     markCellAreaVisited(startX, startZ);
     advanceWalkerTarget();
@@ -5059,8 +5087,7 @@ window.addEventListener("keydown", (e) => {
     undoLast();
   } else if (keyLower === "o") {
     e.preventDefault();
-    cancelAutoCycle();
-    setAutoExplore(!autoExplore);
+    toggleExploreMode();
   } else if (keyLower === "w") {
     e.preventDefault();
     cancelAutoCycle();
@@ -5350,11 +5377,20 @@ function animate() {
       if (autoExplore) {
         setWalkerActive(true);
       } else {
-        // Advance to the next orbit style while keeping the walker strolling below
-        exploreCycleIndex = (exploreCycleIndex + 1) % EXPLORE_CYCLE_ORDER.length;
+        // Advance to the next scene type and orbit style, offsetting on wrap so
+        // every pass pairs scene types with different orbit styles.
+        const nextSceneIndex = (sceneTypeCycleIndex + 1) % SCENE_TYPE_ORDER.length;
+        const orbitStep = nextSceneIndex === 0 ? 2 : 1;
+        const nextOrbitIndex = (exploreCycleIndex + orbitStep) % EXPLORE_CYCLE_ORDER.length;
+
+        state.randomSceneType = SCENE_TYPE_ORDER[nextSceneIndex];
+        if (ui.randomSceneType) ui.randomSceneType.value = state.randomSceneType;
+        generateRandomScene(false);
+
+        sceneTypeCycleIndex = nextSceneIndex;
+        exploreCycleIndex = nextOrbitIndex;
         state.exploreMode = EXPLORE_CYCLE_ORDER[exploreCycleIndex];
         if (ui.exploreMode) ui.exploreMode.value = state.exploreMode;
-        setAutoExplore(true);
       }
     }
   }
