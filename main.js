@@ -549,16 +549,16 @@ function createBlockHoleGeometry(width, holeDepth, length) {
   const blb = [-hw, d, -length];
 
   const positions = new Float32Array([
-    // Front wall
-    ...flt, ...flb, ...frb,  ...flt, ...frb, ...frt,
-    // Right wall
-    ...frt, ...frb, ...brb,  ...frt, ...brb, ...brt,
-    // Back wall
-    ...brt, ...brb, ...blb,  ...brt, ...blb, ...blt,
-    // Left wall
-    ...blt, ...blb, ...flb,  ...blt, ...flb, ...flt,
-    // Bottom floor of pit
-    ...flb, ...blb, ...brb,  ...flb, ...brb, ...frb,
+    // Front wall (inward normal -Z)
+    ...flt, ...frb, ...flb,  ...flt, ...frt, ...frb,
+    // Right wall (inward normal -X)
+    ...frt, ...brb, ...frb,  ...frt, ...brt, ...brb,
+    // Back wall (inward normal +Z)
+    ...brt, ...blb, ...brb,  ...brt, ...blt, ...blb,
+    // Left wall (inward normal +X)
+    ...blt, ...flb, ...blb,  ...blt, ...flt, ...flb,
+    // Bottom floor of pit (upward normal +Y)
+    ...flb, ...brb, ...blb,  ...flb, ...frb, ...brb,
   ]);
 
   const geo = new THREE.BufferGeometry();
@@ -577,11 +577,11 @@ function createPyramidHoleGeometry(width, holeDepth, length) {
   const apex = [0, d, -length / 2];
 
   const positions = new Float32Array([
-    // Four inward-sloping triangular faces converging down to apex
-    ...fl, ...apex, ...fr,
-    ...fr, ...apex, ...br,
-    ...br, ...apex, ...bl,
-    ...bl, ...apex, ...fl,
+    // Four inward-sloping triangular faces converging down to apex (inward/upward normals)
+    ...fl, ...fr, ...apex,
+    ...fr, ...br, ...apex,
+    ...br, ...bl, ...apex,
+    ...bl, ...fl, ...apex,
   ]);
 
   const geo = new THREE.BufferGeometry();
@@ -625,28 +625,68 @@ function buildHoleExtras(hole) {
   rimLoop.renderOrder = 2;
   group.add(rimLoop);
 
-  // Inner point light illuminating the pit walls and spilling glow out onto the concrete rim
-  const lightY = -Math.max(0.35, Math.min(hole.height * 0.62, 2.0));
-  const innerLight = new THREE.PointLight(glowHex, 22, Math.max(6.5, Math.max(hole.width, hole.landing) * 3.8), 1.8);
+  const holeDepth = Math.max(0.5, hole.height);
+  const maxSpan = Math.max(hole.width, hole.landing);
+  const minSpan = Math.min(hole.width, hole.landing);
+
+  // Inner point light illuminating the pit walls and spilling glow out onto the concrete rim.
+  // Scale intensity and depth smoothly so large pits stay evenly lit instead of having a harsh central hotspot.
+  const lightY = -Math.max(0.35, Math.min(holeDepth * 0.55, 2.6));
+  const lightIntensity = THREE.MathUtils.clamp(20 + maxSpan * 3.8 + holeDepth * 2.2, 22, 95);
+  const lightDist = Math.max(7.5, maxSpan * 3.2 + holeDepth * 1.5);
+  const innerLight = new THREE.PointLight(glowHex, lightIntensity, lightDist, 1.4);
   innerLight.position.set(0, lightY, -hole.landing / 2);
   innerLight.castShadow = false;
   group.add(innerLight);
 
-  // Luminous soft core at the bottom/apex of the hole
-  const coreHaloMat = new THREE.SpriteMaterial({
-    map: sharedGlowTexture,
-    color: glowHex,
-    transparent: true,
-    opacity: 0.78,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const coreHalo = new THREE.Sprite(coreHaloMat);
-  coreHalo.position.set(0, -Math.max(0.25, hole.height - 0.15), -hole.landing / 2);
-  const coreScale = Math.min(hole.width, hole.landing) * 1.15;
-  coreHalo.scale.set(coreScale, coreScale, 1);
-  coreHalo.renderOrder = 2;
-  group.add(coreHalo);
+  if (hole.type === "block-hole") {
+    // Flat horizontal ambient tint + radial glow lying flush on the pit floor.
+    // Unlike a camera-facing Sprite, this never clips through the pit walls when viewed from above.
+    const baseFillGeo = new THREE.PlaneGeometry(hole.width * 0.99, hole.landing * 0.99);
+    baseFillGeo.rotateX(-Math.PI / 2);
+    baseFillGeo.translate(0, -holeDepth + 0.025, -hole.landing / 2);
+    const baseFillMat = new THREE.MeshBasicMaterial({
+      color: glowHex,
+      transparent: true,
+      opacity: 0.24,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const baseFill = new THREE.Mesh(baseFillGeo, baseFillMat);
+    baseFill.renderOrder = 2;
+    group.add(baseFill);
+
+    const floorGlowGeo = new THREE.PlaneGeometry(hole.width * 0.98, hole.landing * 0.98);
+    floorGlowGeo.rotateX(-Math.PI / 2);
+    floorGlowGeo.translate(0, -holeDepth + 0.045, -hole.landing / 2);
+    const floorGlowMat = new THREE.MeshBasicMaterial({
+      map: sharedGlowTexture,
+      color: glowHex,
+      transparent: true,
+      opacity: 0.52,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const floorGlow = new THREE.Mesh(floorGlowGeo, floorGlowMat);
+    floorGlow.renderOrder = 2;
+    group.add(floorGlow);
+  } else {
+    // Contained soft core near the apex of an inverted pyramid hole
+    const coreHaloMat = new THREE.SpriteMaterial({
+      map: sharedGlowTexture,
+      color: glowHex,
+      transparent: true,
+      opacity: 0.68,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const coreHalo = new THREE.Sprite(coreHaloMat);
+    coreHalo.position.set(0, -Math.max(0.25, holeDepth * 0.78), -hole.landing / 2);
+    const coreScale = Math.min(minSpan * 0.48, holeDepth * 0.85);
+    coreHalo.scale.set(coreScale, coreScale, 1);
+    coreHalo.renderOrder = 2;
+    group.add(coreHalo);
+  }
 
   return group;
 }
@@ -1171,20 +1211,26 @@ function addSolidBlock() {
   });
 }
 
-function findOpenGroundSpot(defaultX = 0, defaultZ = 4.5) {
-  // Check default spot first, then spiral outward so newly added items never hide inside the hero monolith
-  const hasOverlap = (x, z, minDist = 2.6) =>
-    staircases.some((s) => Math.hypot(s.x - x, s.z - z) < minDist);
+function findOpenGroundSpot(defaultX = 0, defaultZ = 4.5, width = 2.0, depth = 2.0) {
+  // Check default spot first, then spiral outward so newly added items never hide inside
+  // the hero monolith or sit on top of a hole/pit footprint.
+  const isBlocked = (x, z, minDist = 2.6) => {
+    if (staircases.some((s) => !isHoleType(s.type) && Math.hypot(s.x - x, s.z - z) < minDist)) {
+      return true;
+    }
+    return overlapsAnyHole(getCandidateFootprintBox(x, z, width, depth, 0, 0.35));
+  };
 
-  if (!hasOverlap(defaultX, defaultZ)) {
+  if (!isBlocked(defaultX, defaultZ)) {
     return { x: defaultX, z: defaultZ };
   }
-  for (let r = 3.5; r <= 18; r += 2.2) {
-    for (let i = 0; i < 12; i++) {
-      const a = (i / 12) * Math.PI * 2;
+  for (let r = 3.5; r <= 24; r += 2.2) {
+    const steps = Math.max(12, Math.round(r * 2.5));
+    for (let i = 0; i < steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
       const x = Number((Math.cos(a) * r).toFixed(2));
       const z = Number((Math.sin(a) * r).toFixed(2));
-      if (!hasOverlap(x, z)) {
+      if (!isBlocked(x, z)) {
         return { x, z };
       }
     }
@@ -1527,20 +1573,27 @@ function buildCeremonialPitsScene(targetCount) {
     }
   }
 
-  // Top up any remaining objects symmetrically around the rear plaza
-  while (staircases.length < targetCount) {
+  // Top up any remaining objects symmetrically around the rear plaza, never over pits/holes
+  let safety = 0;
+  while (staircases.length < targetCount && safety < 200) {
+    safety++;
     const side = staircases.length % 2 === 0 ? 1 : -1;
     const angle = randRange(0, Math.PI);
     const dist = randRange(10.5, 16.5);
+    const ox = Number((side * Math.abs(Math.cos(angle) * dist)).toFixed(2));
+    const oz = Number((Math.sin(angle) * dist - 4.0).toFixed(2));
+    const w = Number(randRange(1.2, 2.2).toFixed(1));
+    const d = Number(randRange(1.2, 2.2).toFixed(1));
+    if (overlapsAnyHole(getCandidateFootprintBox(ox, oz, w, d, 0, 0.35))) continue;
     addStaircase({
       type: Math.random() < 0.55 ? "block" : "pyramid",
-      x: Number((side * Math.abs(Math.cos(angle) * dist)).toFixed(2)),
-      z: Number((Math.sin(angle) * dist - 4.0).toFixed(2)),
+      x: ox,
+      z: oz,
       baseY: 0,
       height: Number(randRange(1.8, 5.2).toFixed(1)),
       rotDeg: 0,
-      width: Number(randRange(1.2, 2.2).toFixed(1)),
-      landing: Number(randRange(1.2, 2.2).toFixed(1)),
+      width: w,
+      landing: d,
     });
   }
 
@@ -1644,13 +1697,17 @@ function buildBluePoolScene(targetCount) {
     const a = randRange(0, Math.PI * 2);
     const r = randRange(ringRadius + 3.0, ringRadius + 8.5);
     const w = Number(randRange(1.2, 2.4).toFixed(1));
+    const bx = Number((Math.cos(a) * r).toFixed(2));
+    const bz = Number((Math.sin(a) * r).toFixed(2));
+    const rotDeg = pickRandom([0, 90, 180, 270]);
+    if (overlapsAnyHole(getCandidateFootprintBox(bx, bz, w, w, rotDeg, 0.5))) continue;
     addStaircase({
       type: Math.random() < 0.7 ? "block" : "pyramid",
-      x: Number((Math.cos(a) * r).toFixed(2)),
-      z: Number((Math.sin(a) * r).toFixed(2)),
+      x: bx,
+      z: bz,
       baseY: 0,
       height: Number(randRange(1.8, 6.2).toFixed(1)),
-      rotDeg: pickRandom([0, 90, 180, 270]),
+      rotDeg,
       width: w,
       landing: w,
     });
@@ -1786,13 +1843,17 @@ function generateRandomScene(recordUndo = true) {
       const w = Number(randRange(1.0, 2.3).toFixed(1));
       const d = Number((w * randRange(0.8, 1.2)).toFixed(1));
       const h = Number(randRange(1.2, 5.0).toFixed(1));
+      const bx = Number((Math.cos(theta) * radius).toFixed(2));
+      const bz = Number((Math.sin(theta) * radius).toFixed(2));
+      const rotDeg = pickRandom([0, 90, 180, 270]);
+      if (overlapsAnyHole(getCandidateFootprintBox(bx, bz, w, d, rotDeg, 0.35))) continue;
       const block = addStaircase({
         type: "block",
-        x: Number((Math.cos(theta) * radius).toFixed(2)),
-        z: Number((Math.sin(theta) * radius).toFixed(2)),
+        x: bx,
+        z: bz,
         baseY: 0,
         height: h,
-        rotDeg: pickRandom([0, 90, 180, 270]),
+        rotDeg,
         width: w,
         landing: d,
       });
@@ -1807,26 +1868,36 @@ function generateRandomScene(recordUndo = true) {
         }
       }
     } else if (roll < 0.78) {
+      const steps = randInt(4, 10);
+      const sx = Number((Math.cos(theta) * radius).toFixed(2));
+      const sz = Number((Math.sin(theta) * radius).toFixed(2));
+      const rotDeg = pickRandom([0, 90, 180, 270]);
+      const stairDepth = steps * STEP_DEPTH + DEFAULT_STAIR_LANDING;
+      if (overlapsAnyHole(getCandidateFootprintBox(sx, sz, DEFAULT_STAIR_WIDTH, stairDepth, rotDeg, 0.35))) continue;
       addStaircase({
         type: "stair",
-        x: Number((Math.cos(theta) * radius).toFixed(2)),
-        z: Number((Math.sin(theta) * radius).toFixed(2)),
+        x: sx,
+        z: sz,
         baseY: 0,
-        rotDeg: pickRandom([0, 90, 180, 270]),
-        steps: randInt(4, 10),
+        rotDeg,
+        steps,
         width: DEFAULT_STAIR_WIDTH,
         landing: DEFAULT_STAIR_LANDING,
         solidBase: true,
       });
     } else if (roll < 0.9) {
       const size = Number(randRange(1.1, 2.5).toFixed(1));
+      const px = Number((Math.cos(theta) * radius).toFixed(2));
+      const pz = Number((Math.sin(theta) * radius).toFixed(2));
+      const rotDeg = pickRandom([0, 90, 180, 270]);
+      if (overlapsAnyHole(getCandidateFootprintBox(px, pz, size, size, rotDeg, 0.35))) continue;
       addStaircase({
         type: "pyramid",
-        x: Number((Math.cos(theta) * radius).toFixed(2)),
-        z: Number((Math.sin(theta) * radius).toFixed(2)),
+        x: px,
+        z: pz,
         baseY: 0,
         height: Number((size * randRange(0.9, 1.65)).toFixed(2)),
-        rotDeg: pickRandom([0, 90, 180, 270]),
+        rotDeg,
         width: size,
         landing: size,
       });
@@ -1949,6 +2020,23 @@ function getItemFootprintBox(item, pad = 0) {
 
 function boxesOverlapXZ(a, b) {
   return a.minX < b.maxX && a.maxX > b.minX && a.minZ < b.maxZ && a.maxZ > b.minZ;
+}
+
+function getCandidateFootprintBox(x, z, width, depth, rotDeg = 0, pad = 0) {
+  return getItemFootprintBox(
+    { type: "block", x, z, width, landing: depth, rotDeg, steps: 0, baseY: 0, height: 1 },
+    pad
+  );
+}
+
+function overlapsAnyHole(candidateBox, pad = 0) {
+  for (const s of staircases) {
+    if (!isHoleType(s.type)) continue;
+    if (boxesOverlapXZ(candidateBox, getItemFootprintBox(s, pad))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function overlapsAnyObject(candidateBox) {
@@ -4008,12 +4096,17 @@ function findNearestUnvisitedPath(startX, startZ, allowReset = true) {
       if (!nb.walkable) continue;
       const deltaY = nb.y - cur.y;
       // Allow normal stairs (<= 0.62m), autonomous jumps up onto blocks/ledges (<= 2.8m),
-      // and clean drop-downs off ledges (<= 6.0m).
-      if (deltaY > 2.8 || deltaY < -6.0) continue;
+      // and drop-downs off high structures of any height so the walker is never stranded.
+      if (deltaY > 2.8) continue;
 
       // Extra cost for cells hugging sheer walls on the floor so routes steer clear,
-      // plus a mild jump penalty so stairs remain preferred when conveniently nearby.
-      const jumpPenalty = deltaY > 0.62 ? 1.8 + deltaY * 0.45 : deltaY < -0.9 ? 0.6 : 0;
+      // plus a mild jump/drop penalty so stairs remain preferred when conveniently nearby.
+      const jumpPenalty =
+        deltaY > 0.62
+          ? 1.8 + deltaY * 0.45
+          : deltaY < -0.9
+          ? 0.6 + Math.min(2.4, (-deltaY - 0.9) * 0.25)
+          : 0;
       const wallPenalty =
         nb.y < 0.15
           ? nb.wallDist === 0
@@ -4081,11 +4174,13 @@ function advanceWalkerTarget() {
 function findOpenRespawnCell() {
   ensureWalkerNav();
   const { cells } = walkerNav;
-  // Prefer wide-open cells (wallDist >= 2), then moderately clear (wallDist >= 1), then any walkable cell
-  for (const minClearance of [2, 1, 0]) {
-    const candidates = cells.filter((c) => c.walkable && c.wallDist >= minClearance);
-    if (candidates.length > 0) {
-      return pickRandom(candidates);
+  // Prefer wide-open ground/low cells first so spawns & recoveries don't drop the walker on tall isolated tops
+  for (const maxY of [1.2, Infinity]) {
+    for (const minClearance of [2, 1, 0]) {
+      const candidates = cells.filter((c) => c.walkable && c.y <= maxY && c.wallDist >= minClearance);
+      if (candidates.length > 0) {
+        return pickRandom(candidates);
+      }
     }
   }
   return null;
@@ -4531,7 +4626,7 @@ function updateWalker(dt) {
       if (walkerStuckTimer > 1.8) {
         walkerStuckTimer = 0;
         walkerStuckCount++;
-        if (walkerStuckCount >= 2) {
+        if (walkerStuckCount >= 2 || (pos.y > 1.0 && walkerTarget.y < pos.y - 0.5)) {
           respawnWalkerInOpenSpace();
         } else {
           const tIdx = worldToNavIdx(walkerTarget.x, walkerTarget.z);
