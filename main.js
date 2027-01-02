@@ -1775,28 +1775,34 @@ function buildCeremonialPitsScene(targetCount) {
 }
 
 function buildBluePoolScene(targetCount) {
-  // Very large deep glowing blue water-pool hole in the center of the plaza,
-  // surrounded by towers, windows, and descending staircases toward the rim.
-  const poolSize = targetCount > 24 ? 12.0 : 8.5;
+  // Long rectangular glowing blue reflecting pool in the center of the courtyard,
+  // framed by an orthogonal grid of towers, windows, and descending staircases.
+  const poolW = targetCount > 24 ? 8.0 : 6.0;
+  const poolL = targetCount > 24 ? 20.0 : 14.0;
+  const halfW = poolW / 2;
+  const halfL = poolL / 2;
+  const poolSize = Math.max(poolW, poolL);
+
   addStaircase({
     type: "block-hole",
     x: 0,
-    z: poolSize / 2,
+    z: halfL,
     baseY: 0,
     height: 4.8,
     rotDeg: 0,
-    width: poolSize,
-    landing: poolSize,
+    width: poolW,
+    landing: poolL,
     glowColor: "#24a8ff",
   });
 
   // Ring of 4 staircases descending toward the blue pool rim from each cardinal side
-  const stairOffset = poolSize / 2 + 1.1;
+  const stairOffsetX = halfW + 1.1;
+  const stairOffsetZ = halfL + 1.1;
   const stairSpecs = [
-    { x: 0, z: stairOffset + 4.0, rot: 180 },
-    { x: 0, z: -(stairOffset + 4.0), rot: 0 },
-    { x: stairOffset + 4.0, z: 0, rot: 90 },
-    { x: -(stairOffset + 4.0), z: 0, rot: 270 },
+    { x: 0, z: stairOffsetZ + 4.0, rot: 180 },
+    { x: 0, z: -(stairOffsetZ + 4.0), rot: 0 },
+    { x: stairOffsetX + 4.0, z: 0, rot: 90 },
+    { x: -(stairOffsetX + 4.0), z: 0, rot: 270 },
   ];
   for (const sp of stairSpecs) {
     if (staircases.length >= targetCount) break;
@@ -1813,42 +1819,50 @@ function buildBluePoolScene(targetCount) {
     });
   }
 
-  // Orthogonal grid of glowing courtyard towers & monoliths framing the square blue pool.
+  // Orthogonal grid of glowing courtyard towers & monoliths framing the rectangular pool.
   // Inner and outer perimeter grid slots align neatly along X and Z, leaving the cardinal
   // staircase axes clear around x = 0 and z = 0.
-  const halfPool = poolSize / 2;
-  const gridStep = poolSize > 10 ? 4.4 : 3.8;
-  const innerOffset = halfPool + 4.4;
-  const outerOffset = innerOffset + gridStep;
-  const maxRingIdx = Math.max(2, Math.floor(outerOffset / gridStep));
+  const gridStep = poolL > 16 ? 4.4 : 3.8;
+  const innerX = halfW + 4.2;
+  const innerZ = halfL + 4.2;
+  const outerOffsetX = innerX + gridStep;
+  const outerOffsetZ = innerZ + gridStep;
+  const maxGx = Math.max(2, Math.floor(outerOffsetX / gridStep));
+  const maxGz = Math.max(3, Math.floor(outerOffsetZ / gridStep));
 
   const gridSlots = [];
-  for (let gx = -maxRingIdx; gx <= maxRingIdx; gx++) {
-    for (let gz = -maxRingIdx; gz <= maxRingIdx; gz++) {
+  for (let gx = -maxGx; gx <= maxGx; gx++) {
+    for (let gz = -maxGz; gz <= maxGz; gz++) {
       const cx = Number((gx * gridStep).toFixed(2));
       const cz = Number((gz * gridStep).toFixed(2));
       const ax = Math.abs(cx);
       const az = Math.abs(cz);
-      // Skip cells inside or too close to the pool
-      if (ax < innerOffset - 1.2 && az < innerOffset - 1.2) continue;
+      // Skip cells inside or too close to the rectangular pool
+      if (ax < innerX - 1.2 && az < innerZ - 1.2) continue;
       // Keep the four cardinal staircase approaches clear
       if (ax < 2.2 || az < 2.2) continue;
-      const ringDist = Math.max(ax, az);
-      gridSlots.push({ cx, cz, ringDist });
+      const distFromEdge = Math.max(ax - innerX, az - innerZ);
+      gridSlots.push({ cx, cz, distFromEdge });
     }
   }
   // Place inner grid rows first, with slight deterministic variation inside each tier
-  gridSlots.sort((a, b) => a.ringDist - b.ringDist || Math.random() - 0.5);
+  gridSlots.sort((a, b) => a.distFromEdge - b.distFromEdge || Math.random() - 0.5);
 
   for (let i = 0; i < gridSlots.length && staircases.length < targetCount; i++) {
-    const { cx, cz, ringDist } = gridSlots[i];
-    const isInner = ringDist <= innerOffset + 1.2;
+    const { cx, cz, distFromEdge } = gridSlots[i];
+    const isInner = distFromEdge <= 1.2;
     const w = Number(randRange(isInner ? 2.0 : 1.5, isInner ? 2.8 : 2.3).toFixed(1));
     const d = Number(randRange(isInner ? 1.8 : 1.5, isInner ? 2.6 : 2.2).toFixed(1));
     const h = Number(randRange(isInner ? 3.2 : 2.0, isInner ? 7.8 : 5.8).toFixed(1));
-    // Face orthogonally toward the pool courtyard
+    // Face orthogonally toward the rectangular pool courtyard
     const rotDeg =
-      Math.abs(cx) > Math.abs(cz) ? (cx > 0 ? 90 : 270) : cz > 0 ? 0 : 180;
+      Math.abs(cx) > halfW && Math.abs(cz) < halfL
+        ? cx > 0
+          ? 90
+          : 270
+        : cz > 0
+        ? 0
+        : 180;
     const zAnchor = Number((cz + d / 2).toFixed(2));
     const box = getCandidateFootprintBox(cx, zAnchor, w, d, rotDeg, 0.35);
     if (overlapsAnyHole(box, 0.45)) continue;
@@ -1877,11 +1891,13 @@ function buildBluePoolScene(targetCount) {
   }
 
   // If count still remains, extend outward along the same orthogonal grid
-  let extraRing = maxRingIdx + 1;
-  while (staircases.length < targetCount && extraRing <= maxRingIdx + 3) {
-    for (let gx = -extraRing; gx <= extraRing && staircases.length < targetCount; gx++) {
-      for (let gz = -extraRing; gz <= extraRing && staircases.length < targetCount; gz++) {
-        if (Math.abs(gx) !== extraRing && Math.abs(gz) !== extraRing) continue;
+  let extra = 1;
+  while (staircases.length < targetCount && extra <= 3) {
+    const rx = maxGx + extra;
+    const rz = maxGz + extra;
+    for (let gx = -rx; gx <= rx && staircases.length < targetCount; gx++) {
+      for (let gz = -rz; gz <= rz && staircases.length < targetCount; gz++) {
+        if (Math.abs(gx) !== rx && Math.abs(gz) !== rz) continue;
         const cx = Number((gx * gridStep).toFixed(2));
         const cz = Number((gz * gridStep).toFixed(2));
         if (Math.abs(cx) < 2.2 || Math.abs(cz) < 2.2) continue;
@@ -1901,10 +1917,10 @@ function buildBluePoolScene(targetCount) {
         });
       }
     }
-    extraRing++;
+    extra++;
   }
 
-  const ringRadius = innerOffset;
+  const ringRadius = Math.max(innerX, innerZ);
   addPointLight({ x: 0, y: 7.5, z: 0, color: "#6ad2ff", intensity: 115, distance: 60, hover: true, castShadows: true });
   addPointLight({ x: ringRadius * 0.8, y: 9.0, z: ringRadius * 0.6, color: "#ffe2b0", intensity: 65, distance: 55, hover: true, castShadows: true });
   addPointLight({ x: -ringRadius * 0.7, y: 6.5, z: -ringRadius * 0.7, color: "#9ec4ff", intensity: 60, distance: 50, hover: true, castShadows: false });
