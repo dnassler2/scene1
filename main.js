@@ -55,7 +55,14 @@ const exploreDesiredTarget = new THREE.Vector3();
 // Automatic 30s showcase cycle (Explore orbit styles <-> Walker, rotating scene types)
 const AUTO_CYCLE_SECONDS = 30;
 const EXPLORE_CYCLE_ORDER = ["high", "trees", "street", "overhead"];
-const SCENE_TYPE_ORDER = ["plaza", "walled-park", "ceremonial", "blue-pool"];
+const SCENE_TYPE_ORDER = [
+  "plaza",
+  "walled-park",
+  "ceremonial",
+  "blue-pool",
+  "stair-citadel",
+  "step-terrace",
+];
 let exploreCycleIndex = 0;
 let sceneTypeCycleIndex = 0;
 let autoCycleEnabled = false;
@@ -1731,6 +1738,340 @@ function buildBluePoolScene(targetCount) {
   startShowcaseCycle();
 }
 
+function buildStairCitadelScene(targetCount) {
+  // Mostly stairs-based vertical world: branching, turning staircases at many height
+  // levels weaving around a modest central platform with a few accent towers & pyramids.
+  const hubW = 3.2;
+  const hubH = Number(randRange(1.4, 2.2).toFixed(1));
+  const hub = addStaircase({
+    type: "block",
+    x: 0,
+    z: hubW / 2,
+    baseY: 0,
+    height: hubH,
+    rotDeg: 0,
+    width: hubW,
+    landing: hubW,
+    hasCutout: true,
+    windowCount: 0,
+  });
+
+  // 4 cardinal staircase ribbons spiraling upward & branching outward from the ground
+  const branchAngles = [0, 90, 180, 270];
+  const tips = [];
+  for (let b = 0; b < branchAngles.length && staircases.length < targetCount; b++) {
+    const angle = branchAngles[b];
+    const rad = THREE.MathUtils.degToRad(angle);
+    const startDist = hubW / 2 + randRange(1.6, 3.6);
+    let current = addStaircase({
+      type: "stair",
+      x: Number((-Math.sin(rad) * startDist + randRange(-0.8, 0.8)).toFixed(2)),
+      z: Number((Math.cos(rad) * startDist + randRange(-0.8, 0.8)).toFixed(2)),
+      baseY: 0,
+      rotDeg: angle,
+      steps: randInt(5, 9),
+      width: Number(randRange(1.3, 1.9).toFixed(1)),
+      landing: Number(randRange(0.9, 1.4).toFixed(1)),
+      solidBase: b % 2 === 0,
+    });
+
+    const segments = randInt(3, 5);
+    for (let seg = 0; seg < segments && staircases.length < targetCount; seg++) {
+      setSingleSelection(current.id);
+      const turn = seg === 0 ? "straight" : pickRandom(["left", "right", "straight"]);
+      addFromTopOfSelected(turn);
+      current = getSelectedStair();
+      if (!current) break;
+      current.steps = randInt(4, 8);
+      current.width = Number(randRange(1.2, 1.8).toFixed(1));
+      current.landing = Number(randRange(0.9, 1.5).toFixed(1));
+      // Mix solid piers with floating upper flights for an Escher-like multi-level skyline
+      current.solidBase = seg < 1 ? Math.random() < 0.65 : Math.random() < 0.2;
+      if (getStairTopY(current) > 12.5) {
+        current.steps = 3;
+      }
+      rebuildStairMesh(current);
+      if (seg >= 1) tips.push(current);
+    }
+
+    // Crown occasional upper landings with a pyramid
+    if (current && staircases.length < targetCount && Math.random() < 0.65) {
+      setSingleSelection(current.id);
+      addPyramid();
+      const pyr = getSelectedStair();
+      if (pyr) {
+        pyr.height = Number(randRange(1.4, 2.8).toFixed(2));
+        rebuildStairMesh(pyr);
+      }
+    }
+  }
+
+  // Secondary elevated staircases branching off mid-level landings
+  for (let i = 0; i < tips.length && staircases.length < targetCount; i++) {
+    if (Math.random() < 0.55) continue;
+    const tip = tips[i];
+    if (getStairTopY(tip) > 10.5) continue;
+    setSingleSelection(tip.id);
+    addFromTopOfSelected(pickRandom(["left", "right"]));
+    const branch = getSelectedStair();
+    if (!branch) continue;
+    branch.steps = randInt(3, 6);
+    branch.width = Number(randRange(1.1, 1.6).toFixed(1));
+    branch.landing = Number(randRange(0.8, 1.3).toFixed(1));
+    branch.solidBase = false;
+    rebuildStairMesh(branch);
+  }
+
+  // Fill remaining count mostly with standalone staircases at varied base heights,
+  // plus a few accent towers/pyramids to anchor the silhouette.
+  let safety = 0;
+  while (staircases.length < targetCount && safety < 240) {
+    safety++;
+    const angle = randRange(0, Math.PI * 2);
+    const radius = randRange(4.0, 17.5);
+    const sx = Number((Math.cos(angle) * radius).toFixed(2));
+    const sz = Number((Math.sin(angle) * radius).toFixed(2));
+    const rotDeg = pickRandom([0, 90, 180, 270]);
+    const roll = Math.random();
+
+    if (roll < 0.72) {
+      // Varied height levels: some grounded, many starting mid-air on stepped piers or floating
+      const steps = randInt(4, 10);
+      const width = Number(randRange(1.1, 1.9).toFixed(1));
+      const landing = Number(randRange(0.8, 1.5).toFixed(1));
+      const level = pickRandom([0, 0, 1.1, 2.2, 3.6, 5.0, 6.4]);
+      const stair = addStaircase({
+        type: "stair",
+        x: sx,
+        z: sz,
+        baseY: level,
+        rotDeg,
+        steps,
+        width,
+        landing,
+        solidBase: level === 0 ? Math.random() < 0.55 : Math.random() < 0.35,
+      });
+
+      // Occasionally chain a second turn right off this staircase
+      if (staircases.length < targetCount && level < 5.5 && Math.random() < 0.45) {
+        setSingleSelection(stair.id);
+        addFromTopOfSelected(pickRandom(["left", "right", "straight"]));
+        const next = getSelectedStair();
+        if (next) {
+          next.steps = randInt(3, 7);
+          next.width = width;
+          next.solidBase = Math.random() < 0.18;
+          rebuildStairMesh(next);
+        }
+      }
+    } else if (roll < 0.9) {
+      const w = Number(randRange(1.2, 2.1).toFixed(1));
+      const h = Number(randRange(2.4, 7.2).toFixed(1));
+      const tower = addStaircase({
+        type: "block",
+        x: sx,
+        z: sz,
+        baseY: 0,
+        height: h,
+        rotDeg,
+        width: w,
+        landing: w,
+      });
+      if (staircases.length < targetCount && Math.random() < 0.75) {
+        setSingleSelection(tower.id);
+        addPyramid();
+        const pyr = getSelectedStair();
+        if (pyr) {
+          pyr.height = Number((w * randRange(0.85, 1.5)).toFixed(2));
+          rebuildStairMesh(pyr);
+        }
+      }
+    } else {
+      const size = Number(randRange(1.3, 2.4).toFixed(1));
+      addStaircase({
+        type: "pyramid",
+        x: sx,
+        z: sz,
+        baseY: 0,
+        height: Number((size * randRange(0.9, 1.7)).toFixed(2)),
+        rotDeg,
+        width: size,
+        landing: size,
+      });
+    }
+  }
+
+  // Optional subtle pyramid on the central hub if room remains
+  if (staircases.length < targetCount) {
+    setSingleSelection(hub.id);
+    addPyramid();
+  }
+
+  // Multi-elevation lighting so low, mid, and high stair flights all catch crisp shadows
+  addPointLight({ x: 0, y: 12.5, z: 0, color: "#ffdcb0", intensity: 115, distance: 65, hover: true, castShadows: true });
+  addPointLight({ x: 9.5, y: 7.5, z: -8.0, color: "#8ac8ff", intensity: 85, distance: 60, hover: true, castShadows: true });
+  addPointLight({ x: -8.5, y: 4.5, z: 9.0, color: "#c9b5ff", intensity: 70, distance: 55, hover: true, castShadows: false });
+
+  setSingleSelection(null);
+  updateSelectionVisuals();
+  refreshStairUI();
+  selectedLightId = null;
+  updateLightSelectionVisuals();
+  refreshLightUI();
+  camera.position.set(20.5, 13.5, 22.0);
+  controls.target.set(0, 3.8, 0);
+  controls.update();
+  rebuildGroundMarkings();
+  rebuildForest();
+  startShowcaseCycle();
+}
+
+function buildStepTerraceScene(targetCount) {
+  // Symmetrical terraced staircase amphitheater: stepped tiers of wide stairs
+  // converging toward a central pyramid-crowned podium, flanked by elevated walkways.
+  const podiumW = 3.4;
+  const podiumH = 2.8;
+  const podium = addStaircase({
+    type: "block",
+    x: 0,
+    z: podiumW / 2,
+    baseY: 0,
+    height: podiumH,
+    rotDeg: 0,
+    width: podiumW,
+    landing: podiumW,
+    hasCutout: false,
+    windowCount: 0,
+  });
+  if (staircases.length < targetCount) {
+    setSingleSelection(podium.id);
+    addPyramid();
+    const pyr = getSelectedStair();
+    if (pyr) {
+      pyr.height = 3.2;
+      rebuildStairMesh(pyr);
+    }
+  }
+
+  // Concentric stepped rings of staircases radiating outward at increasing base heights
+  const rings = [
+    { count: 4, radius: 4.6, baseY: 0, steps: 7, width: 2.2, solid: true },
+    { count: 6, radius: 8.6, baseY: 1.4, steps: 6, width: 1.8, solid: true },
+    { count: 8, radius: 13.0, baseY: 2.8, steps: 6, width: 1.6, solid: false },
+  ];
+
+  for (let ri = 0; ri < rings.length && staircases.length < targetCount; ri++) {
+    const ring = rings[ri];
+    for (let i = 0; i < ring.count && staircases.length < targetCount; i++) {
+      const angleDeg = (i / ring.count) * 360 + (ri % 2 === 1 ? 30 : 0);
+      const rad = THREE.MathUtils.degToRad(angleDeg);
+      const sx = Number((Math.sin(rad) * ring.radius).toFixed(2));
+      const sz = Number((Math.cos(rad) * ring.radius).toFixed(2));
+      // Alternate facing inward toward the spire and tangential for a rhythmic zigzag
+      const facing = i % 2 === 0 ? Math.round(angleDeg / 90) * 90 : (Math.round(angleDeg / 90) * 90 + 90) % 360;
+
+      const flight = addStaircase({
+        type: "stair",
+        x: sx,
+        z: sz,
+        baseY: ring.baseY,
+        rotDeg: facing % 360,
+        steps: ring.steps,
+        width: ring.width,
+        landing: 1.1,
+        solidBase: ring.solid,
+      });
+
+      // Chain short zigzag return flights off alternating stairs
+      if (staircases.length < targetCount && ri < 2 && i % 2 === 0) {
+        setSingleSelection(flight.id);
+        addFromTopOfSelected(i % 4 === 0 ? "left" : "right");
+        const ret = getSelectedStair();
+        if (ret) {
+          ret.steps = randInt(4, 6);
+          ret.width = Math.max(1.2, ring.width - 0.3);
+          ret.solidBase = false;
+          rebuildStairMesh(ret);
+        }
+      }
+    }
+  }
+
+  // Add 2–4 clean glowing accent pits in open ground pockets away from stairs
+  const pitCount = Math.min(4, Math.max(1, targetCount - staircases.length));
+  for (let i = 0; i < pitCount && staircases.length < targetCount; i++) {
+    const a = (i / pitCount) * Math.PI * 2 + Math.PI / 4;
+    const spot = findNonOverlappingHoleSpot(2.0, 2.0, Math.cos(a) * 6.5, Math.sin(a) * 6.5);
+    addStaircase({
+      type: i % 2 === 0 ? "pyramid-hole" : "block-hole",
+      x: spot.x,
+      z: spot.z,
+      baseY: 0,
+      height: 3.4,
+      rotDeg: 0,
+      width: 2.0,
+      landing: 2.0,
+    });
+  }
+
+  // Top up any remaining count with elevated staircases and slender corner obelisks
+  let safety = 0;
+  while (staircases.length < targetCount && safety < 200) {
+    safety++;
+    const a = randRange(0, Math.PI * 2);
+    const r = randRange(5.0, 17.0);
+    const ox = Number((Math.cos(a) * r).toFixed(2));
+    const oz = Number((Math.sin(a) * r).toFixed(2));
+    const rotDeg = pickRandom([0, 90, 180, 270]);
+    if (Math.random() < 0.78) {
+      const steps = randInt(4, 8);
+      const stairDepth = steps * STEP_DEPTH + 1.0;
+      if (overlapsAnyHole(getCandidateFootprintBox(ox, oz, 1.5, stairDepth, rotDeg, 0.35))) continue;
+      addStaircase({
+        type: "stair",
+        x: ox,
+        z: oz,
+        baseY: pickRandom([0, 1.2, 2.4, 3.8]),
+        rotDeg,
+        steps,
+        width: 1.5,
+        landing: 1.0,
+        solidBase: Math.random() < 0.35,
+      });
+    } else {
+      const w = Number(randRange(1.1, 1.8).toFixed(1));
+      if (overlapsAnyHole(getCandidateFootprintBox(ox, oz, w, w, rotDeg, 0.35))) continue;
+      addStaircase({
+        type: "block",
+        x: ox,
+        z: oz,
+        baseY: 0,
+        height: Number(randRange(3.2, 7.6).toFixed(1)),
+        rotDeg,
+        width: w,
+        landing: w,
+      });
+    }
+  }
+
+  addPointLight({ x: 0, y: 11.5, z: 0, color: "#fff0d0", intensity: 115, distance: 65, hover: true, castShadows: true });
+  addPointLight({ x: -11.0, y: 8.5, z: -7.5, color: "#79c8ff", intensity: 85, distance: 60, hover: true, castShadows: true });
+  addPointLight({ x: 10.5, y: 6.5, z: 9.0, color: "#ffbd88", intensity: 70, distance: 55, hover: true, castShadows: false });
+
+  setSingleSelection(null);
+  updateSelectionVisuals();
+  refreshStairUI();
+  selectedLightId = null;
+  updateLightSelectionVisuals();
+  refreshLightUI();
+  camera.position.set(19.5, 12.8, 21.0);
+  controls.target.set(0, 2.8, 0);
+  controls.update();
+  rebuildGroundMarkings();
+  rebuildForest();
+  startShowcaseCycle();
+}
+
 function generateRandomScene(recordUndo = true) {
   if (recordUndo) pushUndoSnapshot();
   clearAllObjects();
@@ -1749,6 +2090,14 @@ function generateRandomScene(recordUndo = true) {
   }
   if (sceneType === "blue-pool") {
     buildBluePoolScene(targetCount);
+    return;
+  }
+  if (sceneType === "stair-citadel") {
+    buildStairCitadelScene(targetCount);
+    return;
+  }
+  if (sceneType === "step-terrace") {
+    buildStepTerraceScene(targetCount);
     return;
   }
 
