@@ -1008,13 +1008,34 @@ function buildBlockWindows(block) {
   return group;
 }
 
+function buildStairPillar(stair) {
+  const pillarHeight = getStairTopY(stair) - 0.05;
+  if (pillarHeight <= 0.15) return null;
+  const pillarSize = Math.min(Math.max(0.42, stair.width * 0.36), 0.72);
+  const localZ = -(stair.steps * STEP_DEPTH + stair.landing / 2);
+  const geo = new THREE.BoxGeometry(pillarSize, pillarHeight, pillarSize);
+  const mesh = new THREE.Mesh(geo, stairMaterialBase);
+  mesh.name = `pillar-${stair.id}`;
+  // Position relative to stair.mesh (which sits at y = stair.baseY) so bottom rests at y = 0
+  mesh.position.set(0, -stair.baseY + pillarHeight / 2, localZ);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
 function rebuildStairMesh(stair) {
   if (stair.mesh) {
     stair.mesh.geometry.dispose();
-    // Remove previous window and beacon children cleanly before rebuilding
+    // Remove previous window, beacon, hole-extra, and pillar children cleanly before rebuilding
     for (let i = stair.mesh.children.length - 1; i >= 0; i--) {
       const child = stair.mesh.children[i];
-      if (child.name && (child.name.startsWith("windows-") || child.name.startsWith("beacon-") || child.name.startsWith("hole-extras-"))) {
+      if (
+        child.name &&
+        (child.name.startsWith("windows-") ||
+          child.name.startsWith("beacon-") ||
+          child.name.startsWith("hole-extras-") ||
+          child.name.startsWith("pillar-"))
+      ) {
         if (child.name.startsWith("beacon-")) {
           const bIdx = beaconItems.findIndex((b) => b.group === child);
           if (bIdx !== -1) {
@@ -1053,6 +1074,11 @@ function rebuildStairMesh(stair) {
 
   if (stair.type === "block") {
     stair.mesh.add(buildBlockWindows(stair));
+  }
+
+  if (stair.type === "stair" && stair.hasPillar && !stair.solidBase && stair.baseY > 0.05) {
+    const pillar = buildStairPillar(stair);
+    if (pillar) stair.mesh.add(pillar);
   }
 
   const beacon = buildTopBeacon(stair);
@@ -1130,6 +1156,7 @@ function addStaircase(options = {}) {
     width: options.width ?? DEFAULT_STAIR_WIDTH,
     landing: options.landing ?? (type === "block" || type === "pyramid" || isHoleType(type) ? 1.5 : DEFAULT_STAIR_LANDING),
     solidBase: options.solidBase ?? true,
+    hasPillar: Boolean(options.hasPillar),
     windowSeed: options.windowSeed ?? Math.floor(Math.random() * 1000000) + 1,
     windowCount: options.windowCount ?? null,
     glowColor: options.glowColor ?? null,
@@ -1980,9 +2007,10 @@ function buildStepTerraceScene(targetCount) {
         width: ring.width,
         landing: 1.1,
         solidBase: ring.solid,
+        hasPillar: !ring.solid,
       });
 
-      // Chain short zigzag return flights off alternating stairs
+      // Chain short zigzag return flights off alternating stairs, grounded by a support pillar
       if (staircases.length < targetCount && ri < 2 && i % 2 === 0) {
         setSingleSelection(flight.id);
         addFromTopOfSelected(i % 4 === 0 ? "left" : "right");
@@ -1991,6 +2019,7 @@ function buildStepTerraceScene(targetCount) {
           ret.steps = randInt(4, 6);
           ret.width = Math.max(1.2, ring.width - 0.3);
           ret.solidBase = false;
+          ret.hasPillar = true;
           rebuildStairMesh(ret);
         }
       }
@@ -2037,6 +2066,7 @@ function buildStepTerraceScene(targetCount) {
         width: 1.5,
         landing: 1.0,
         solidBase: Math.random() < 0.35,
+        hasPillar: true,
       });
     } else {
       const w = Number(randRange(1.1, 1.8).toFixed(1));
