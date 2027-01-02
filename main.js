@@ -5158,6 +5158,27 @@ ui.toggleWalker.addEventListener("click", () => {
   setWalkerActive(!walkerActive);
 });
 
+function isAirStepClear(fromPos, yaw, stepDist) {
+  const clearRadius = 0.38;
+  walkerWallDir.set(Math.sin(yaw), 0, Math.cos(yaw));
+  walkerRayOrigin.set(fromPos.x, fromPos.y + 0.65, fromPos.z);
+  walkerWallRay.set(walkerRayOrigin, walkerWallDir);
+  walkerWallRay.near = 0.05;
+  walkerWallRay.far = stepDist + clearRadius;
+  const wallHits = walkerWallRay.intersectObjects(staircasesRoot.children, false);
+  if (wallHits.length > 0) {
+    const hitObj = wallHits[0].object;
+    const hitItem =
+      hitObj && hitObj.userData
+        ? staircases.find((s) => s.id === hitObj.userData.stairId)
+        : null;
+    if (!hitItem || hitItem.type !== "pyramid-hole") {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isStepClearOfWalls(fromPos, yaw, stepDist) {
   const clearRadius = 0.42;
   const moveX = Math.sin(yaw);
@@ -5324,12 +5345,18 @@ function updateWalker(dt) {
         }
 
         if (!walkerGrounded) {
-          // While airborne, arc smoothly over the ledge/block toward the target
+          // While airborne, arc smoothly toward the target without passing through solid walls.
+          // If a wall blocks horizontally, vertical jump velocity lifts the walker up until it clears the edge.
           const airSpeed = riseNeeded > 0.25 ? 2.45 : 2.2;
-          pos.x += Math.sin(walkerHeading.yaw) * airSpeed * dt;
-          pos.z += Math.cos(walkerHeading.yaw) * airSpeed * dt;
-          markCellAreaVisited(pos.x, pos.z);
-          speed = airSpeed;
+          const airStep = airSpeed * dt;
+          if (isAirStepClear(pos, walkerHeading.yaw, airStep)) {
+            pos.x += Math.sin(walkerHeading.yaw) * airStep;
+            pos.z += Math.cos(walkerHeading.yaw) * airStep;
+            markCellAreaVisited(pos.x, pos.z);
+            speed = airSpeed;
+          } else {
+            speed = 0;
+          }
           walkerBlockedTimer = 0;
         } else {
           const result = isStepClearOfWalls(pos, walkerHeading.yaw, stepDist);
