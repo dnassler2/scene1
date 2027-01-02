@@ -1896,8 +1896,9 @@ function buildStairCitadelScene(targetCount) {
       current.steps = randInt(4, 8);
       current.width = Number(randRange(1.2, 1.8).toFixed(1));
       current.landing = Number(randRange(0.9, 1.5).toFixed(1));
-      // Mix solid piers with floating upper flights for an Escher-like multi-level skyline
+      // Mix solid piers with pillar-supported upper flights so nothing floats ungrounded
       current.solidBase = seg < 1 ? Math.random() < 0.65 : Math.random() < 0.2;
+      current.hasPillar = !current.solidBase;
       if (getStairTopY(current) > 12.5) {
         current.steps = 3;
       }
@@ -1930,6 +1931,7 @@ function buildStairCitadelScene(targetCount) {
     branch.width = Number(randRange(1.1, 1.6).toFixed(1));
     branch.landing = Number(randRange(0.8, 1.3).toFixed(1));
     branch.solidBase = false;
+    branch.hasPillar = true;
     rebuildStairMesh(branch);
   }
 
@@ -1946,11 +1948,12 @@ function buildStairCitadelScene(targetCount) {
     const roll = Math.random();
 
     if (roll < 0.72) {
-      // Varied height levels: some grounded, many starting mid-air on stepped piers or floating
+      // Varied height levels: every elevated flight grounded by either solid walls or a pillar
       const steps = randInt(4, 10);
       const width = Number(randRange(1.1, 1.9).toFixed(1));
       const landing = Number(randRange(0.8, 1.5).toFixed(1));
       const level = pickRandom([0, 0, 1.1, 2.2, 3.6, 5.0, 6.4]);
+      const useSolid = level === 0 ? Math.random() < 0.55 : Math.random() < 0.35;
       const stair = addStaircase({
         type: "stair",
         x: sx,
@@ -1960,7 +1963,8 @@ function buildStairCitadelScene(targetCount) {
         steps,
         width,
         landing,
-        solidBase: level === 0 ? Math.random() < 0.55 : Math.random() < 0.35,
+        solidBase: useSolid,
+        hasPillar: !useSolid && level > 0,
       });
 
       // Occasionally chain a second turn right off this staircase
@@ -1972,6 +1976,7 @@ function buildStairCitadelScene(targetCount) {
           next.steps = randInt(3, 7);
           next.width = width;
           next.solidBase = Math.random() < 0.18;
+          next.hasPillar = !next.solidBase;
           rebuildStairMesh(next);
         }
       }
