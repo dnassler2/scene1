@@ -1071,6 +1071,51 @@ function buildStairPillar(stair) {
   return mesh;
 }
 
+const sharedWhiteCornerGeo = new THREE.SphereGeometry(0.065, 12, 12);
+const sharedWhiteCornerMat = new THREE.MeshBasicMaterial({ color: "#ffffff" });
+
+function buildInvertedCornerLights(item) {
+  if (item.type !== "inverted-pyramid") return null;
+  if (getStairTopY(item) < 5.5) return null;
+
+  const rand = createSeededRand((item.windowSeed ?? item.id * 157) + 911);
+  // ~65% of higher-up inverted pyramids get four small white corner lights
+  if (rand() > 0.65) return null;
+
+  const group = new THREE.Group();
+  group.name = `corner-lights-${item.id}`;
+  const hw = item.width / 2;
+  const d = item.landing;
+  const y = item.height + 0.06;
+  const corners = [
+    [-hw, y, 0],
+    [hw, y, 0],
+    [hw, y, -d],
+    [-hw, y, -d],
+  ];
+
+  for (const [cx, cy, cz] of corners) {
+    const bulb = new THREE.Mesh(sharedWhiteCornerGeo, sharedWhiteCornerMat);
+    bulb.position.set(cx, cy, cz);
+    group.add(bulb);
+
+    const haloMat = new THREE.SpriteMaterial({
+      map: sharedGlowTexture,
+      color: "#ffffff",
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const halo = new THREE.Sprite(haloMat);
+    halo.position.set(cx, cy, cz);
+    halo.scale.set(0.55, 0.55, 1);
+    group.add(halo);
+  }
+
+  return group;
+}
+
 function buildInvertedPyramidPillar(item) {
   // Pillar centered on the downward-pointing tip, reaching from y = 0 up into the apex
   const pillarHeight = item.baseY + 0.08;
@@ -1097,7 +1142,8 @@ function rebuildStairMesh(stair) {
         (child.name.startsWith("windows-") ||
           child.name.startsWith("beacon-") ||
           child.name.startsWith("hole-extras-") ||
-          child.name.startsWith("pillar-"))
+          child.name.startsWith("pillar-") ||
+          child.name.startsWith("corner-lights-"))
       ) {
         if (child.name.startsWith("beacon-")) {
           const bIdx = beaconItems.findIndex((b) => b.group === child);
@@ -1107,8 +1153,16 @@ function rebuildStairMesh(stair) {
           }
         }
         child.traverse((node) => {
-          if (node.isMesh && node.geometry && node.geometry !== sharedBeaconGeo) {
+          if (
+            node.isMesh &&
+            node.geometry &&
+            node.geometry !== sharedBeaconGeo &&
+            node.geometry !== sharedWhiteCornerGeo
+          ) {
             node.geometry.dispose();
+          }
+          if (node.isSprite && child.name.startsWith("corner-lights-") && node.material) {
+            node.material.dispose();
           }
         });
         stair.mesh.remove(child);
@@ -1147,6 +1201,11 @@ function rebuildStairMesh(stair) {
   if (stair.type === "inverted-pyramid" && stair.baseY > 0.05) {
     const pillar = buildInvertedPyramidPillar(stair);
     if (pillar) stair.mesh.add(pillar);
+  }
+
+  if (stair.type === "inverted-pyramid") {
+    const cornerLights = buildInvertedCornerLights(stair);
+    if (cornerLights) stair.mesh.add(cornerLights);
   }
 
   const beacon = buildTopBeacon(stair);
