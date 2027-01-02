@@ -62,6 +62,7 @@ const SCENE_TYPE_ORDER = [
   "blue-pool",
   "stair-citadel",
   "step-terrace",
+  "inverted-spires",
 ];
 let exploreCycleIndex = 0;
 let sceneTypeCycleIndex = 0;
@@ -531,13 +532,16 @@ function isHoleType(type) {
 
 function getStairTopY(stair) {
   if (isHoleType(stair.type)) return 0;
-  return stair.type === "block" || stair.type === "pyramid"
+  return stair.type === "block" || stair.type === "pyramid" || stair.type === "inverted-pyramid"
     ? stair.baseY + stair.height
     : stair.baseY + stair.steps * STEP_HEIGHT;
 }
 
 function getStairTotalDepth(stair) {
-  return stair.type === "block" || stair.type === "pyramid" || isHoleType(stair.type)
+  return stair.type === "block" ||
+    stair.type === "pyramid" ||
+    stair.type === "inverted-pyramid" ||
+    isHoleType(stair.type)
     ? stair.landing
     : stair.steps * STEP_DEPTH + stair.landing;
 }
@@ -738,6 +742,47 @@ function createPyramidGeometry(width, height, depth) {
   return geo;
 }
 
+function createInvertedPyramidGeometry(width, height, depth) {
+  const hw = width / 2;
+  // Local origin at front-bottom-center (0, 0, 0), extending toward -Z (z in [-depth, 0]).
+  // Tip/apex points down at y = 0; flat top base sits at y = height.
+  const fl = [-hw, height, 0];
+  const fr = [hw, height, 0];
+  const br = [hw, height, -depth];
+  const bl = [-hw, height, -depth];
+  const apex = [0, 0, -depth / 2];
+
+  // Counter-clockwise winding when viewed from outside for each face
+  const positions = new Float32Array([
+    // Front
+    ...apex, ...fr, ...fl,
+    // Right
+    ...apex, ...br, ...fr,
+    // Back
+    ...apex, ...bl, ...br,
+    // Left
+    ...apex, ...fl, ...bl,
+    // Top flat base (facing +Y)
+    ...fl, ...fr, ...br,
+    ...fl, ...br, ...bl,
+  ]);
+
+  const uvs = new Float32Array([
+    0.5, 0, 1, 1, 0, 1,
+    0.5, 0, 1, 1, 0, 1,
+    0.5, 0, 1, 1, 0, 1,
+    0.5, 0, 1, 1, 0, 1,
+    0, 0, 1, 0, 1, 1,
+    0, 0, 1, 1, 0, 1,
+  ]);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function getBlockCutoutRect(block) {
   if (block.type !== "block" || !block.hasCutout) return null;
   if (block.height < 1.8 || block.width < 1.2) return null;
@@ -805,6 +850,9 @@ function buildStairGeometry(stair) {
 
   if (stair.type === "pyramid") {
     return createPyramidGeometry(stair.width, stair.height, stair.landing);
+  }
+  if (stair.type === "inverted-pyramid") {
+    return createInvertedPyramidGeometry(stair.width, stair.height, stair.landing);
   }
 
   const { steps, width, landing, baseY, solidBase } = stair;
@@ -1023,6 +1071,21 @@ function buildStairPillar(stair) {
   return mesh;
 }
 
+function buildInvertedPyramidPillar(item) {
+  // Pillar centered on the downward-pointing tip, reaching from y = 0 up into the apex
+  const pillarHeight = item.baseY + 0.08;
+  if (pillarHeight <= 0.12) return null;
+  const pillarSize = Math.min(Math.max(0.38, item.width * 0.22), 0.78);
+  const geo = new THREE.BoxGeometry(pillarSize, pillarHeight, pillarSize);
+  const mesh = new THREE.Mesh(geo, stairMaterialBase);
+  mesh.name = `pillar-${item.id}`;
+  // Position relative to item.mesh (which sits at y = item.baseY) so bottom rests at y = 0
+  mesh.position.set(0, -item.baseY + pillarHeight / 2, -item.landing / 2);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
 function rebuildStairMesh(stair) {
   if (stair.mesh) {
     stair.mesh.geometry.dispose();
@@ -1078,6 +1141,11 @@ function rebuildStairMesh(stair) {
 
   if (stair.type === "stair" && stair.hasPillar && !stair.solidBase && stair.baseY > 0.05) {
     const pillar = buildStairPillar(stair);
+    if (pillar) stair.mesh.add(pillar);
+  }
+
+  if (stair.type === "inverted-pyramid" && stair.baseY > 0.05) {
+    const pillar = buildInvertedPyramidPillar(stair);
     if (pillar) stair.mesh.add(pillar);
   }
 
@@ -1138,6 +1206,8 @@ function addStaircase(options = {}) {
       ? `Block ${id}`
       : type === "pyramid"
       ? `Pyramid ${id}`
+      : type === "inverted-pyramid"
+      ? `Inverted Pyramid ${id}`
       : type === "block-hole"
       ? `Block Hole ${id}`
       : type === "pyramid-hole"
@@ -1154,7 +1224,11 @@ function addStaircase(options = {}) {
     rotDeg: ((options.rotDeg ?? 0) % 360 + 360) % 360,
     steps: options.steps ?? 10,
     width: options.width ?? DEFAULT_STAIR_WIDTH,
-    landing: options.landing ?? (type === "block" || type === "pyramid" || isHoleType(type) ? 1.5 : DEFAULT_STAIR_LANDING),
+    landing:
+      options.landing ??
+      (type === "block" || type === "pyramid" || type === "inverted-pyramid" || isHoleType(type)
+        ? 1.5
+        : DEFAULT_STAIR_LANDING),
     solidBase: options.solidBase ?? true,
     hasPillar: Boolean(options.hasPillar),
     windowSeed: options.windowSeed ?? Math.floor(Math.random() * 1000000) + 1,
@@ -2191,6 +2265,136 @@ function buildStepTerraceScene(targetCount) {
   startShowcaseCycle();
 }
 
+function buildInvertedSpiresScene(targetCount) {
+  // Monumental sculpture plaza featuring inverted pyramids perched on central pillars
+  // beneath their tips, paired with solid staircases spanning multiple height ranges.
+  const heroW = 4.6;
+  addStaircase({
+    type: "inverted-pyramid",
+    x: 0,
+    z: heroW / 2,
+    baseY: 2.8,
+    height: 4.2,
+    rotDeg: 0,
+    width: heroW,
+    landing: heroW,
+  });
+
+  // 4 cardinal solid staircases of varying height ranges approaching the central spire
+  const stairHeights = [
+    { steps: 5, baseY: 0, width: 2.0 },
+    { steps: 10, baseY: 0, width: 1.8 },
+    { steps: 14, baseY: 0, width: 1.6 },
+    { steps: 7, baseY: 1.0, width: 1.8 },
+  ];
+  const cardinalAngles = [0, 90, 180, 270];
+  for (let i = 0; i < cardinalAngles.length && staircases.length < targetCount; i++) {
+    const angle = cardinalAngles[i];
+    const rad = THREE.MathUtils.degToRad(angle);
+    const spec = stairHeights[i];
+    const dist = 6.2 + (i % 2) * 1.4;
+    addStaircase({
+      type: "stair",
+      x: Number((-Math.sin(rad) * dist).toFixed(2)),
+      z: Number((Math.cos(rad) * dist).toFixed(2)),
+      baseY: spec.baseY,
+      rotDeg: angle,
+      steps: spec.steps,
+      width: spec.width,
+      landing: 1.2,
+      solidBase: true,
+    });
+  }
+
+  // Scatter inverted pyramids on varied pillar heights & solid staircases across multiple heights
+  let safety = 0;
+  while (staircases.length < targetCount && safety < 240) {
+    safety++;
+    const angle = randRange(0, Math.PI * 2);
+    const radius = randRange(5.0, 18.0);
+    const px = Number((Math.cos(angle) * radius).toFixed(2));
+    const pz = Number((Math.sin(angle) * radius).toFixed(2));
+    const rotDeg = pickRandom([0, 90, 180, 270]);
+    const roll = Math.random();
+
+    if (roll < 0.48) {
+      // Inverted pyramid balanced on a pillar centered under its downward tip
+      const size = Number(randRange(1.8, 3.8).toFixed(1));
+      const height = Number((size * randRange(0.75, 1.3)).toFixed(1));
+      const pillarH = Number(randRange(1.2, 5.6).toFixed(1));
+      const box = getCandidateFootprintBox(px, pz, size, size, rotDeg, 0.55);
+      if (overlapsAnyObject(box)) continue;
+      addStaircase({
+        type: "inverted-pyramid",
+        x: px,
+        z: pz,
+        baseY: pillarH,
+        height,
+        rotDeg,
+        width: size,
+        landing: size,
+      });
+    } else if (roll < 0.92) {
+      // Solid staircases spanning low, medium, and tall height ranges
+      const tier = pickRandom([
+        { steps: randInt(3, 6), baseY: 0 },
+        { steps: randInt(7, 11), baseY: 0 },
+        { steps: randInt(12, 16), baseY: 0 },
+        { steps: randInt(5, 9), baseY: Number(randRange(1.2, 3.2).toFixed(1)) },
+      ]);
+      const width = Number(randRange(1.3, 2.2).toFixed(1));
+      const landing = Number(randRange(0.9, 1.5).toFixed(1));
+      const stairDepth = tier.steps * STEP_DEPTH + landing;
+      const box = getCandidateFootprintBox(px, pz, width, stairDepth, rotDeg, 0.45);
+      if (overlapsAnyObject(box)) continue;
+      addStaircase({
+        type: "stair",
+        x: px,
+        z: pz,
+        baseY: tier.baseY,
+        rotDeg,
+        steps: tier.steps,
+        width,
+        landing,
+        solidBase: true,
+      });
+    } else {
+      // Occasional tall slender monolith plinth for vertical contrast
+      const w = Number(randRange(1.1, 1.8).toFixed(1));
+      const box = getCandidateFootprintBox(px, pz, w, w, rotDeg, 0.45);
+      if (overlapsAnyObject(box)) continue;
+      addStaircase({
+        type: "block",
+        x: px,
+        z: pz,
+        baseY: 0,
+        height: Number(randRange(3.2, 7.8).toFixed(1)),
+        rotDeg,
+        width: w,
+        landing: w,
+      });
+    }
+  }
+
+  // Dramatic warm gold & cool cyan cross-lighting to accentuate inverted triangular faces
+  addPointLight({ x: 0, y: 12.5, z: 0, color: "#ffe2b0", intensity: 120, distance: 65, hover: true, castShadows: true });
+  addPointLight({ x: 11.5, y: 6.5, z: 8.5, color: "#78c8ff", intensity: 85, distance: 60, hover: true, castShadows: true });
+  addPointLight({ x: -10.5, y: 4.5, z: -9.5, color: "#ffb08c", intensity: 75, distance: 55, hover: true, castShadows: false });
+
+  setSingleSelection(null);
+  updateSelectionVisuals();
+  refreshStairUI();
+  selectedLightId = null;
+  updateLightSelectionVisuals();
+  refreshLightUI();
+  camera.position.set(19.5, 11.8, 22.0);
+  controls.target.set(0, 3.2, 0);
+  controls.update();
+  rebuildGroundMarkings();
+  rebuildForest();
+  startShowcaseCycle();
+}
+
 function generateRandomScene(recordUndo = true) {
   if (recordUndo) pushUndoSnapshot();
   clearAllObjects();
@@ -2217,6 +2421,10 @@ function generateRandomScene(recordUndo = true) {
   }
   if (sceneType === "step-terrace") {
     buildStepTerraceScene(targetCount);
+    return;
+  }
+  if (sceneType === "inverted-spires") {
+    buildInvertedSpiresScene(targetCount);
     return;
   }
 
@@ -3793,7 +4001,7 @@ function refreshStairUI() {
   if (!sel) return;
 
   const isBlock = sel.type === "block";
-  const isPyramid = sel.type === "pyramid";
+  const isPyramid = sel.type === "pyramid" || sel.type === "inverted-pyramid";
   const isHole = isHoleType(sel.type);
   const isShape = isBlock || isPyramid || isHole;
 
@@ -4427,12 +4635,12 @@ function scoreInterestCell(cell, bfsDist) {
     }
   }
 
-  // Favor strolling close to pyramids and monolith towers (scenic perimeter)
+  // Favor strolling close to pyramids, inverted pyramids, and monolith towers (scenic perimeter)
   for (const obj of staircases) {
-    if (obj.type !== "block" && obj.type !== "pyramid") continue;
+    if (obj.type !== "block" && obj.type !== "pyramid" && obj.type !== "inverted-pyramid") continue;
     const od = Math.hypot(cell.x - obj.x, cell.z - obj.z);
     if (od >= 1.2 && od <= 3.6) {
-      score += obj.type === "pyramid" ? 3.2 : 2.2;
+      score += obj.type === "pyramid" || obj.type === "inverted-pyramid" ? 3.2 : 2.2;
     }
   }
 
@@ -4563,9 +4771,9 @@ function findNearestUnvisitedPath(startX, startZ, allowReset = true) {
       const nb = cells[nIdx];
       if (!nb.walkable) continue;
       const deltaY = nb.y - cur.y;
-      // Allow normal stairs (<= 0.62m), autonomous jumps up onto blocks/ledges (<= 2.8m),
+      // Allow normal stairs (<= 0.62m), autonomous jumps up onto blocks/ledges/inverted pyramids (<= 5.5m),
       // and drop-downs off high structures of any height so the walker is never stranded.
-      if (deltaY > 2.8) continue;
+      if (deltaY > 5.5) continue;
 
       // Extra cost for cells hugging sheer walls on the floor so routes steer clear,
       // plus a mild jump/drop penalty so stairs remain preferred when conveniently nearby.
@@ -5003,10 +5211,10 @@ function updateWalker(dt) {
         walkerBlockedTimer = 0;
       } else {
         const riseNeeded = walkerTarget.y - pos.y;
-        // Initiate an autonomous jump when the next cell/ledge sits higher than a normal step
-        if (walkerGrounded && riseNeeded > 0.58 && riseNeeded <= 3.0 && dist < 2.4) {
-          const jumpVel = Math.sqrt(2 * WALKER_GRAVITY * (riseNeeded + 0.72));
-          walkerVelY = THREE.MathUtils.clamp(jumpVel, WALKER_JUMP_VELOCITY, 10.8);
+        // Initiate an autonomous jump when the next cell/ledge/inverted-pyramid top sits higher than a normal step
+        if (walkerGrounded && riseNeeded > 0.58 && riseNeeded <= 5.8 && dist < 3.4) {
+          const jumpVel = Math.sqrt(2 * WALKER_GRAVITY * (riseNeeded + 0.85));
+          walkerVelY = THREE.MathUtils.clamp(jumpVel, WALKER_JUMP_VELOCITY, 14.5);
           walkerGrounded = false;
         }
 
@@ -5040,9 +5248,9 @@ function updateWalker(dt) {
               pos.z + Math.cos(walkerHeading.yaw) * 1.15
             );
             const ledgeRise = aheadY && aheadY.walkable ? aheadY.y - pos.y : 0;
-            if (ledgeRise > 0.55 && ledgeRise <= 2.8) {
-              const jumpVel = Math.sqrt(2 * WALKER_GRAVITY * (ledgeRise + 0.72));
-              walkerVelY = THREE.MathUtils.clamp(jumpVel, WALKER_JUMP_VELOCITY, 10.8);
+            if (ledgeRise > 0.55 && ledgeRise <= 5.5) {
+              const jumpVel = Math.sqrt(2 * WALKER_GRAVITY * (ledgeRise + 0.85));
+              walkerVelY = THREE.MathUtils.clamp(jumpVel, WALKER_JUMP_VELOCITY, 14.5);
               walkerGrounded = false;
               walkerBlockedTimer = 0;
             } else {
