@@ -2355,6 +2355,36 @@ function buildInvertedSpiresScene(targetCount) {
     landing: heroW,
   });
 
+  // A trio of very tall sentinel towers with glowing windows and pyramid tops anchoring the skyline
+  const sentinelSpecs = [
+    { x: -11.5, z: -10.5, w: 2.6, h: 13.8, pyrH: 3.4 },
+    { x: 12.2, z: -9.8, w: 2.4, h: 12.4, pyrH: 3.0 },
+    { x: -1.8, z: -15.2, w: 2.2, h: 11.2, pyrH: 2.8 },
+  ];
+  for (const spec of sentinelSpecs) {
+    if (staircases.length >= targetCount) break;
+    const tower = addStaircase({
+      type: "block",
+      x: spec.x,
+      z: spec.z,
+      baseY: 0,
+      height: spec.h,
+      rotDeg: 0,
+      width: spec.w,
+      landing: spec.w,
+      windowCount: randInt(14, 24),
+    });
+    if (staircases.length < targetCount) {
+      setSingleSelection(tower.id);
+      addPyramid();
+      const pyr = getSelectedStair();
+      if (pyr) {
+        pyr.height = spec.pyrH;
+        rebuildStairMesh(pyr);
+      }
+    }
+  }
+
   // 4 cardinal solid staircases of varying height ranges approaching the central spire
   const stairHeights = [
     { steps: 5, baseY: 0, width: 2.0 },
