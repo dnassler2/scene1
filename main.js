@@ -1407,7 +1407,7 @@ function buildWalledParkScene(targetCount) {
       rotDeg: ((deg % 360) + 360) % 360,
       width: w,
       landing: d,
-      hasCutout: i % 4 === 0,
+      hasCutout: false,
     });
 
     if (staircases.length < targetCount && Math.random() < 0.55) {
@@ -1438,18 +1438,69 @@ function buildWalledParkScene(targetCount) {
     });
   }
 
+  // Ring of glowing blue holes/pits strictly outside the perimeter wall of buildings
+  const outerHoleCount = targetCount > 24 ? 8 : 5;
+  const outerHoleRadius = wallRadius + 4.2;
+  for (let i = 0; i < outerHoleCount && staircases.length < targetCount; i++) {
+    const baseAngle = (i / outerHoleCount) * Math.PI * 2 + Math.PI / outerHoleCount;
+    const isLong = i % 2 === 0;
+    const holeW = isLong ? Number(randRange(3.2, 4.8).toFixed(1)) : Number(randRange(2.0, 2.8).toFixed(1));
+    const holeL = isLong ? Number(randRange(1.6, 2.2).toFixed(1)) : Number(randRange(2.0, 2.8).toFixed(1));
+    let chosen = null;
+    for (let dr = 0; dr <= 5.0 && !chosen; dr += 1.4) {
+      for (const da of [0, 0.14, -0.14, 0.28, -0.28]) {
+        const a = baseAngle + da;
+        const r = outerHoleRadius + dr;
+        const cx = Number((Math.cos(a) * r).toFixed(2));
+        const cz = Number((Math.sin(a) * r).toFixed(2));
+        const box = getCandidateFootprintBox(cx, cz, holeW, holeL, 0, 0.35);
+        // Ensure every corner of the hole stays outside the building wall radius
+        const corners = [
+          [box.minX, box.minZ],
+          [box.maxX, box.minZ],
+          [box.minX, box.maxZ],
+          [box.maxX, box.maxZ],
+        ];
+        if (corners.some(([kx, kz]) => Math.hypot(kx, kz) < wallRadius + 1.8)) continue;
+        if (!overlapsAnyObject(box)) {
+          chosen = { x: cx, z: cz };
+          break;
+        }
+      }
+    }
+    if (!chosen) continue;
+    const holeColor = HOLE_GLOW_PALETTE[i % HOLE_GLOW_PALETTE.length];
+    addStaircase({
+      type: i % 3 === 0 ? "pyramid-hole" : "block-hole",
+      x: chosen.x,
+      z: chosen.z,
+      baseY: 0,
+      height: Number(randRange(3.0, 4.8).toFixed(1)),
+      rotDeg: 0,
+      width: holeW,
+      landing: holeL,
+      glowColor: holeColor,
+    });
+  }
+
   // Fill remaining count with small park plinths & pyramids outside the inner grove center
-  while (staircases.length < targetCount) {
+  let safety = 0;
+  while (staircases.length < targetCount && safety < 200) {
+    safety++;
     const angle = randRange(0, Math.PI * 2);
-    const r = wallRadius + randRange(3.2, 6.2);
+    const r = wallRadius + randRange(3.2, 7.2);
     const w = Number(randRange(1.2, 2.2).toFixed(1));
+    const px = Number((Math.cos(angle) * r).toFixed(2));
+    const pz = Number((Math.sin(angle) * r).toFixed(2));
+    const rotDeg = pickRandom([0, 90, 180, 270]);
+    if (overlapsAnyHole(getCandidateFootprintBox(px, pz, w, w, rotDeg, 0.35))) continue;
     addStaircase({
       type: Math.random() < 0.65 ? "block" : "pyramid",
-      x: Number((Math.cos(angle) * r).toFixed(2)),
-      z: Number((Math.sin(angle) * r).toFixed(2)),
+      x: px,
+      z: pz,
       baseY: 0,
       height: Number(randRange(1.6, 5.2).toFixed(1)),
-      rotDeg: pickRandom([0, 90, 180, 270]),
+      rotDeg,
       width: w,
       landing: w,
     });
@@ -1688,32 +1739,59 @@ function buildBluePoolScene(targetCount) {
     });
   }
 
-  // Ring of glowing lakeside towers & cutout monoliths framing the huge blue pool
-  const ringRadius = poolSize / 2 + 4.8;
-  const towerCount = Math.max(8, Math.min(20, targetCount - staircases.length));
-  for (let i = 0; i < towerCount && staircases.length < targetCount; i++) {
-    const angle = (i / towerCount) * Math.PI * 2 + 0.16;
-    const r = ringRadius + randRange(0.2, 4.2);
-    const bx = Number((Math.cos(angle) * r).toFixed(2));
-    const bz = Number((Math.sin(angle) * r).toFixed(2));
-    const w = Number(randRange(1.8, 3.0).toFixed(1));
-    const d = Number(randRange(1.6, 2.6).toFixed(1));
-    const h = Number(randRange(3.2, 8.2).toFixed(1));
-    const deg = ((Math.round(THREE.MathUtils.radToDeg(-angle)) + 90) % 360 + 360) % 360;
+  // Orthogonal grid of glowing courtyard towers & monoliths framing the square blue pool.
+  // Inner and outer perimeter grid slots align neatly along X and Z, leaving the cardinal
+  // staircase axes clear around x = 0 and z = 0.
+  const halfPool = poolSize / 2;
+  const gridStep = poolSize > 10 ? 4.4 : 3.8;
+  const innerOffset = halfPool + 4.4;
+  const outerOffset = innerOffset + gridStep;
+  const maxRingIdx = Math.max(2, Math.floor(outerOffset / gridStep));
+
+  const gridSlots = [];
+  for (let gx = -maxRingIdx; gx <= maxRingIdx; gx++) {
+    for (let gz = -maxRingIdx; gz <= maxRingIdx; gz++) {
+      const cx = Number((gx * gridStep).toFixed(2));
+      const cz = Number((gz * gridStep).toFixed(2));
+      const ax = Math.abs(cx);
+      const az = Math.abs(cz);
+      // Skip cells inside or too close to the pool
+      if (ax < innerOffset - 1.2 && az < innerOffset - 1.2) continue;
+      // Keep the four cardinal staircase approaches clear
+      if (ax < 2.2 || az < 2.2) continue;
+      const ringDist = Math.max(ax, az);
+      gridSlots.push({ cx, cz, ringDist });
+    }
+  }
+  // Place inner grid rows first, with slight deterministic variation inside each tier
+  gridSlots.sort((a, b) => a.ringDist - b.ringDist || Math.random() - 0.5);
+
+  for (let i = 0; i < gridSlots.length && staircases.length < targetCount; i++) {
+    const { cx, cz, ringDist } = gridSlots[i];
+    const isInner = ringDist <= innerOffset + 1.2;
+    const w = Number(randRange(isInner ? 2.0 : 1.5, isInner ? 2.8 : 2.3).toFixed(1));
+    const d = Number(randRange(isInner ? 1.8 : 1.5, isInner ? 2.6 : 2.2).toFixed(1));
+    const h = Number(randRange(isInner ? 3.2 : 2.0, isInner ? 7.8 : 5.8).toFixed(1));
+    // Face orthogonally toward the pool courtyard
+    const rotDeg =
+      Math.abs(cx) > Math.abs(cz) ? (cx > 0 ? 90 : 270) : cz > 0 ? 0 : 180;
+    const zAnchor = Number((cz + d / 2).toFixed(2));
+    const box = getCandidateFootprintBox(cx, zAnchor, w, d, rotDeg, 0.35);
+    if (overlapsAnyHole(box, 0.45)) continue;
 
     const tower = addStaircase({
       type: "block",
-      x: bx,
-      z: bz,
+      x: cx,
+      z: zAnchor,
       baseY: 0,
       height: h,
-      rotDeg: deg,
+      rotDeg,
       width: w,
       landing: d,
-      hasCutout: i % 3 === 0,
+      hasCutout: isInner && i % 3 === 0,
     });
 
-    if (staircases.length < targetCount && Math.random() < 0.6) {
+    if (staircases.length < targetCount && Math.random() < (isInner ? 0.6 : 0.45)) {
       setSingleSelection(tower.id);
       addPyramid();
       const pyr = getSelectedStair();
@@ -1724,29 +1802,35 @@ function buildBluePoolScene(targetCount) {
     }
   }
 
-  // Fill remaining count cleanly outside the pool opening
-  let safety = 0;
-  while (staircases.length < targetCount && safety < 150) {
-    safety++;
-    const a = randRange(0, Math.PI * 2);
-    const r = randRange(ringRadius + 3.0, ringRadius + 8.5);
-    const w = Number(randRange(1.2, 2.4).toFixed(1));
-    const bx = Number((Math.cos(a) * r).toFixed(2));
-    const bz = Number((Math.sin(a) * r).toFixed(2));
-    const rotDeg = pickRandom([0, 90, 180, 270]);
-    if (overlapsAnyHole(getCandidateFootprintBox(bx, bz, w, w, rotDeg, 0.5))) continue;
-    addStaircase({
-      type: Math.random() < 0.7 ? "block" : "pyramid",
-      x: bx,
-      z: bz,
-      baseY: 0,
-      height: Number(randRange(1.8, 6.2).toFixed(1)),
-      rotDeg,
-      width: w,
-      landing: w,
-    });
+  // If count still remains, extend outward along the same orthogonal grid
+  let extraRing = maxRingIdx + 1;
+  while (staircases.length < targetCount && extraRing <= maxRingIdx + 3) {
+    for (let gx = -extraRing; gx <= extraRing && staircases.length < targetCount; gx++) {
+      for (let gz = -extraRing; gz <= extraRing && staircases.length < targetCount; gz++) {
+        if (Math.abs(gx) !== extraRing && Math.abs(gz) !== extraRing) continue;
+        const cx = Number((gx * gridStep).toFixed(2));
+        const cz = Number((gz * gridStep).toFixed(2));
+        if (Math.abs(cx) < 2.2 || Math.abs(cz) < 2.2) continue;
+        const w = Number(randRange(1.4, 2.2).toFixed(1));
+        const rotDeg = pickRandom([0, 90, 180, 270]);
+        const zAnchor = Number((cz + w / 2).toFixed(2));
+        if (overlapsAnyHole(getCandidateFootprintBox(cx, zAnchor, w, w, rotDeg, 0.5))) continue;
+        addStaircase({
+          type: Math.random() < 0.7 ? "block" : "pyramid",
+          x: cx,
+          z: zAnchor,
+          baseY: 0,
+          height: Number(randRange(1.8, 5.4).toFixed(1)),
+          rotDeg,
+          width: w,
+          landing: w,
+        });
+      }
+    }
+    extraRing++;
   }
 
+  const ringRadius = innerOffset;
   addPointLight({ x: 0, y: 7.5, z: 0, color: "#6ad2ff", intensity: 115, distance: 60, hover: true, castShadows: true });
   addPointLight({ x: ringRadius * 0.8, y: 9.0, z: ringRadius * 0.6, color: "#ffe2b0", intensity: 65, distance: 55, hover: true, castShadows: true });
   addPointLight({ x: -ringRadius * 0.7, y: 6.5, z: -ringRadius * 0.7, color: "#9ec4ff", intensity: 60, distance: 50, hover: true, castShadows: false });
